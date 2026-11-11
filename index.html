@@ -296,6 +296,13 @@
       cursor: default;
     }
 
+    .app-link {
+      display: block;
+      color: inherit;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
     .card:hover {
       border-color: var(--accent);
       transform: translateY(-4px);
@@ -522,6 +529,7 @@
     <ul class="nav-links">
       <li><a href="#about">About</a></li>
       <li><a href="#areas">Areas</a></li>
+      <li><a href="radio/">GuruBox Radio</a></li>
       <li><a href="#connect">Connect</a></li>
     </ul>
   </nav>
@@ -603,12 +611,12 @@
         <span class="card-tag">research</span>
       </div>
 
-      <div class="card reveal">
+      <a class="card reveal app-link" href="radio/" aria-label="Open and install GuruBox Radio">
         <div class="card-icon pink">📱</div>
-        <h3>Apps</h3>
-        <p>Polished products: web apps, micro-SaaS, and small utilities with a real UI and a real purpose.</p>
-        <span class="card-tag">products</span>
-      </div>
+        <h3>GuruBox Radio</h3>
+        <p>Free Gurubani radio, satsang, Vani and bhajan. Open it in your browser or install it on your iPhone Home Screen.</p>
+        <span class="card-tag">open / install</span>
+      </a>
 
       <div class="card reveal">
         <div class="card-icon amber">⚡</div>
