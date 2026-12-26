@@ -1,0 +1,20 @@
+.scope-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.scope-selector { min-width: min(175px, 100%); max-width: min(340px, 100%); }
+.scope-selector select { text-overflow: ellipsis; font-weight: 680; }
+.set-topbar .top-actions { margin-left: auto; }
+.page-heading, .draft-scope { overflow-wrap: anywhere; }
+.draft-scope { margin-bottom: 13px; font-size: .875rem; }
+.settlement-review { display: grid; gap: 14px; }
+.settlement-review section > p { margin-top: 5px; font-size: .9rem; color: var(--muted); line-height: 1.5; }
+.settlement-review section h3 { font-size: 1rem; }
+.review-set { margin-top: 8px; padding: 9px 10px 0; border: 1px solid var(--border); border-radius: 8px; background: #f4f8f4; }
+.review-set h4 { margin: 0; overflow-wrap: anywhere; }
+.review-set .transfer-row:last-child { border-bottom: 0; }
+.review-confirm { display: flex; align-items: center; gap: 8px; font-size: .875rem; }
+.review-confirm input { accent-color: #14604e; width: 17px; height: 17px; }
+.settlement-review .form-error, .settlement-review .dialog-actions { margin-top: 0; }
+@media (max-width: 600px) {
+  .set-topbar { flex-wrap: wrap; }
+  .scope-actions { width: 100%; }
+  .scope-selector { flex: 1; min-width: min(125px, 100%); }
+}

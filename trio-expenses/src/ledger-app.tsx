@@ -1,0 +1,503 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  ArrowDownUp, ArrowRight, Banknote, ChartNoAxesColumn, Check, ChevronDown, CircleHelp, Download, FolderOpen,
+  LayoutDashboard, ListFilter, MapPin, NotebookPen, Plus, ReceiptText, RefreshCw, Repeat2, Search, Users, Wallet, X,
+} from "lucide-react";
+import {
+  categories, currencies, inr, people, settlements, splitShares, summarize, toPaise,
+  type Category, type Currency, type Person, type Transfer,
+} from "./ledger";
+import { ALL_SETS, JAPAN_SET, planCombined, type Allocation, type CombinedPlan, type CombinedRun, type ExpenseSet, type SetEntry, type Workspace } from "./expense-sets";
+
+type View = "Overview" | "Transactions" | "Settlements";
+type Draft = {
+  id: string; revision?: number; kind: SetEntry["kind"]; date: string; description: string; setId: string;
+  payer: Person; beneficiaries: Person[]; category: Category; amount: string; currency: Currency; rate: string; note: string;
+};
+type Review = {
+  id: string; revision: number; plan: CombinedPlan; acknowledged: boolean; saved?: CombinedRun;
+};
+
+const navigation = [
+  { name: "Overview", icon: LayoutDashboard },
+  { name: "Transactions", icon: ReceiptText },
+  { name: "Settlements", icon: Repeat2 },
+] as const;
+const profile = JSON.parse(document.getElementById("trio-profile")?.textContent ?? "{}") as Record<Person, string>;
+const names = profile;
+const initials: Record<Person, string> = { owner: names.owner.slice(0, 2), member2: names.member2.slice(0, 1), member3: names.member3.slice(0, 1) };
+const avatarColors: Record<Person, string> = { owner: "y", member2: "r", member3: "s" };
+const api = import.meta.env.BASE_URL + "api/ledger";
+const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const numberFormat = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Pacific/Auckland" }).format(new Date());
+const displayDate = (date: string) => dateFormat.format(new Date(date + "T00:00:00Z"));
+const fixed = (paise: number) => (paise / 100).toFixed(2);
+const countLabel = (count: number, label: string) => count + " " + label + (count === 1 ? "" : "s");
+const netLabel = (balance: number) => balance > 0 ? "To receive" : balance < 0 ? "To pay" : "Settled";
+const signed = (balance: number) => balance > 0 ? "+" + inr(balance) : inr(balance);
+const empty: Workspace = { sets: [JAPAN_SET], entries: [], runs: [], revision: 0 };
+
+function fresh(setId: string, transfer?: Transfer): Draft {
+  const currency = transfer || setId !== JAPAN_SET.id ? "INR" : "JPY";
+  return {
+    id: crypto.randomUUID(), kind: transfer ? "settlement" : "expense", date: today(), setId,
+    description: transfer ? "Settlement payment" : "", payer: transfer?.from ?? "owner",
+    beneficiaries: transfer ? [transfer.to] : [...people], category: transfer ? "Settlement" : "Transport",
+    amount: transfer?.paise ? fixed(transfer.paise) : "", currency,
+    rate: currency === "INR" ? "1" : "", note: "",
+  };
+}
+
+function Avatar({ person, small = false }: { person: Person; small?: boolean }) {
+  return <span aria-hidden="true" className={`avatar avatar-${avatarColors[person]} ${small ? "avatar-small" : ""}`}>{initials[person]}</span>;
+}
+
+function TransferPeople({ payment }: { payment: Transfer }) {
+  return <span className="transfer-people">
+    <Avatar person={payment.from} small />{names[payment.from]}<ArrowRight size={15} />
+    <Avatar person={payment.to} small />{names[payment.to]}
+  </span>;
+}
+
+function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog ref={ref} aria-labelledby="modal-title" onCancel={event => { event.preventDefault(); close(); }}>
+    <div className="dialog-head"><h2 id="modal-title">{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}><X size={20} /></button></div>
+    {children}
+  </dialog>;
+}
+
+function writeCsv(filename: string, rows: (string | number)[][]) {
+  const data = rows.map(row => row.map(value => {
+    let cell = String(value);
+    if (typeof value === "string" && /^[\s]*[=+\-@]/.test(cell)) cell = "'" + cell;
+    return '"' + cell.replaceAll('"', '""') + '"';
+  }).join(",")).join("\r\n");
+  const href = URL.createObjectURL(new Blob(["\uFEFF", data], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+class LedgerError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+async function loadResponse<T>(response: Response): Promise<T> {
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) {
+    const error = result && typeof result === "object" && "error" in result ? result.error : null;
+    throw new LedgerError(typeof error === "string" ? error : "Couldn’t reach the ledger. Try again.", response.status);
+  }
+  return result as T;
+}
+
+async function mutate<T>(body: unknown, method = "POST") {
+  return loadResponse<T>(await fetch(api, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }));
+}
+
+export default function LedgerApp() {
+  const [view, setView] = useState<View>("Overview");
+  const [active, setActive] = useState(JAPAN_SET.id);
+  const [workspace, setWorkspace] = useState<Workspace>(empty);
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
+  const [person, setPerson] = useState("");
+  const [category, setCategory] = useState("");
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [newSet, setNewSet] = useState<ExpenseSet | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState("");
+  const requestSequence = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const sequence = ++requestSequence.current;
+    setLoading(true);
+    try {
+      const records = await loadResponse<Workspace>(await fetch(api + "?scope=workspace", { cache: "no-store" }));
+      if (sequence !== requestSequence.current) return;
+      setWorkspace(records);
+      setReady(true);
+      setLoadError("");
+    } catch (error) {
+      if (sequence === requestSequence.current) setLoadError((error as Error).message);
+    } finally {
+      if (sequence === requestSequence.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const onFocus = () => { void refresh(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = setTimeout(() => setNotice(""), 3400);
+    return () => clearTimeout(timeout);
+  }, [notice]);
+
+  const setNames = useMemo(() => new Map(workspace.sets.map(set => [set.id, set.name])), [workspace.sets]);
+  const all = active === ALL_SETS;
+  const scopeTitle = all ? "All expense sets" : setNames.get(active) ?? JAPAN_SET.name;
+  const totals = useMemo(() => summarize(all ? workspace.entries : workspace.entries.filter(item => item.setId === active)), [workspace.entries, active, all]);
+  const combined = useMemo(() => planCombined(workspace.entries, workspace.sets), [workspace]);
+  const instructions = all ? combined.payments : settlements(totals.balances);
+  const outstanding = instructions.reduce((sum, payment) => sum + payment.paise, 0);
+  const paymentCount = totals.ordered.filter(record => record.kind === "settlement" && !record.combinedId).length;
+  const allocationCount = totals.ordered.filter(record => record.combinedId).length;
+  const filtered = useMemo(() => [...totals.ordered].reverse().filter(record => {
+    const matchesPerson = !person || record.payer === person || record.beneficiaries.includes(person as Person);
+    const matchesCategory = !category || record.category === category;
+    const text = [record.description, record.note, record.currency, record.category, setNames.get(record.setId)].join(" ").toLowerCase();
+    return matchesPerson && matchesCategory && text.includes(query.trim().toLowerCase());
+  }), [totals, person, category, query, setNames]);
+  const hasFilters = Boolean(query || person || category);
+  const estimate = draft ? toPaise(draft.amount, draft.currency === "INR" ? "1" : draft.rate) : null;
+  const draftShares = draft && estimate && draft.kind === "expense" ? splitShares(estimate, draft.beneficiaries) : null;
+  const reviewStale = review && !review.saved && review.revision !== workspace.revision;
+  const filename = active === JAPAN_SET.id ? "japan-trip" : all ? "all-expense-sets" : "expense-set";
+
+  function chooseView(next: View) {
+    setView(next);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function switchSet(setId: string) {
+    setActive(setId);
+    setQuery("");
+    setPerson("");
+    setCategory("");
+  }
+
+  function openDraft(record?: SetEntry | Transfer) {
+    setFormError("");
+    setDeleting(false);
+    if (record && "id" in record && record.combinedId) {
+      const saved = workspace.runs.find(run => run.id === record.combinedId);
+      if (saved) setReview({ id: saved.id, revision: workspace.revision, plan: saved, saved, acknowledged: true });
+      return;
+    }
+    if (!record && all) return;
+    setDraft(record && "id" in record ? { ...record } : fresh(active, record));
+  }
+
+  function openReview() {
+    setFormError("");
+    setReview({ id: crypto.randomUUID(), revision: workspace.revision, plan: combined, acknowledged: false });
+  }
+
+  function updateDraft(update: Partial<Draft>) {
+    setDraft(current => current ? { ...current, ...update } : current);
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft || busy) return;
+    if (!draft.beneficiaries.length) { setFormError("Select who benefited or received the payment."); return; }
+    if (estimate === null) { setFormError("Enter a valid amount and exchange rate."); return; }
+    setBusy(true);
+    setFormError("");
+    try {
+      const record = await mutate<SetEntry>(draft);
+      setWorkspace(current => ({ ...current, entries: [...current.entries.filter(item => item.id !== record.id), record] }));
+      setDraft(null);
+      setNotice(draft.revision ? "Transaction updated" : draft.kind === "settlement" ? "Settlement recorded" : "Expense added");
+      await refresh();
+    } catch (error) { setFormError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function remove() {
+    if (!draft || busy) return;
+    setBusy(true);
+    setFormError("");
+    try {
+      await mutate({ id: draft.id, revision: draft.revision }, "DELETE");
+      setWorkspace(current => ({ ...current, entries: current.entries.filter(item => item.id !== draft.id) }));
+      setDraft(null);
+      setNotice("Transaction deleted");
+      await refresh();
+    } catch (error) { setFormError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function createSet(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!newSet || busy) return;
+    setBusy(true);
+    setFormError("");
+    try {
+      const set = await mutate<ExpenseSet>({ action: "createSet", ...newSet });
+      setWorkspace(current => ({ ...current, sets: [...current.sets.filter(item => item.id !== set.id), set] }));
+      switchSet(set.id);
+      chooseView("Overview");
+      setNewSet(null);
+      setNotice("Expense set created");
+      await refresh();
+    } catch (error) { setFormError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function recordCombined(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!review || review.saved || busy || reviewStale || (review.plan.payments.length && !review.acknowledged)) return;
+    setBusy(true);
+    setFormError("");
+    try {
+      await mutate<CombinedRun>({ action: "recordCombined", id: review.id, revision: review.revision });
+      setReview(null);
+      setNotice("Combined settlement recorded");
+      await refresh();
+    } catch (error) {
+      setFormError((error as Error).message);
+      if (error instanceof LedgerError && error.status === 409) await refresh();
+    } finally { setBusy(false); }
+  }
+
+  function exportTransactions() {
+    writeCsv(filename + "-transactions.csv", [
+      ["Date", "Expense set", "Type", "Description", "Category", "Paid by", "Beneficiaries or recipient", "Original amount", "Currency", "INR per unit", "Amount INR", "Receipt note", "Combined settlement ID", ...people.map(name => names[name] + " running balance INR")],
+      ...[...filtered].reverse().map(item => [
+        item.date, setNames.get(item.setId) ?? "", item.combinedId ? "Combined allocation" : item.kind === "expense" ? "Expense" : "Settlement",
+        item.description, item.category, names[item.payer], item.beneficiaries.map(name => names[name]).join(", "),
+        Number(item.amount), item.currency, Number(item.rate), item.paise / 100, item.note, item.combinedId ?? "",
+        ...people.map(name => (totals.history.get(item.id)?.[name] ?? 0) / 100),
+      ]),
+    ]);
+    setNotice("Transactions exported");
+  }
+
+  function exportSummary() {
+    const rows: (string | number)[][] = [
+      ["Expense set", "Person", "Expenses paid INR", "Expense share INR", "Net balance INR", "Status"],
+      ...people.map(name => [scopeTitle, names[name], totals.paid[name] / 100, totals.shares[name] / 100, totals.balances[name] / 100, netLabel(totals.balances[name])]),
+      [], ["Suggested payer", "Recipient", "Amount INR"],
+      ...instructions.map(item => [names[item.from], names[item.to], item.paise / 100]),
+    ];
+    if (all) rows.push(
+      [], ["Planned allocation set", "Debtor", "Creditor", "Amount INR"],
+      ...combined.allocations.map(item => [setNames.get(item.setId) ?? "", names[item.from], names[item.to], item.paise / 100]),
+    );
+    if (all && workspace.runs.length) rows.push(
+      [], ["Recorded date", "Combined settlement ID", "Actual payer", "Actual recipient", "Amount INR"],
+      ...workspace.runs.flatMap(run => run.payments.length
+        ? run.payments.map(payment => [run.date, run.id, names[payment.from], names[payment.to], payment.paise / 100])
+        : [[run.date, run.id, "Offset only", "", 0]]),
+    );
+    writeCsv(filename + "-balance-summary.csv", rows);
+    setNotice("Balance summary exported");
+  }
+
+  const reviewAllocations = new Map<string, Allocation[]>();
+  for (const allocation of review?.plan.allocations ?? []) {
+    const group = reviewAllocations.get(allocation.setId);
+    if (group) group.push(allocation);
+    else reviewAllocations.set(allocation.setId, [allocation]);
+  }
+
+  const ledgerSection = <section className="panel ledger-panel" aria-labelledby="ledger-heading">
+    <div className="panel-heading">
+      <div><h2 id="ledger-heading">Transaction ledger</h2><p>Payments, receipt notes and running balances.</p></div>
+      <span className="result-count">{ready ? filtered.length + (filtered.length === 1 ? " entry" : " entries") : "– entries"}</span>
+    </div>
+    <div className="filters">
+      <label className="search-field"><Search size={17} /><input aria-label="Search transactions" placeholder="Search transactions…" value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <label className="filter-select"><Users size={16} /><select aria-label="Filter by person" value={person} onChange={event => setPerson(event.target.value)}><option value="">All people</option>{people.map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={14} /></label>
+      <label className="filter-select"><ListFilter size={16} /><select aria-label="Filter by category" value={category} onChange={event => setCategory(event.target.value)}><option value="">All categories</option>{[...categories, "Settlement"].map(name => <option key={name}>{name}</option>)}</select><ChevronDown size={14} /></label>
+      {hasFilters && <button className="text-button clear-filter" onClick={() => { setQuery(""); setPerson(""); setCategory(""); }}>Clear filters</button>}
+    </div>
+    <div className="table-scroll" tabIndex={filtered.length ? 0 : undefined} aria-label="Transactions and running balances">
+      <table>
+        <thead><tr><th>Date</th><th>Description</th>{all && <th>Expense set</th>}<th>Paid by</th><th>Split with</th><th className="number-cell">Original</th><th className="number-cell">Amount INR</th><th className="number-cell">Running INR</th></tr></thead>
+        <tbody>{filtered.map(record => <tr key={record.id}>
+          <td className="date-cell">{displayDate(record.date)}</td>
+          <td><button className="entry-link" onClick={() => openDraft(record)}>{record.description}</button><span className="category-label">{record.combinedId ? "Ledger allocation" : record.category}{record.note && <NotebookPen size={13} aria-label="Receipt note attached" />}</span></td>
+          {all && <td>{setNames.get(record.setId)}</td>}
+          <td><span className="payer"><Avatar person={record.payer} small />{names[record.payer]}</span></td>
+          <td className="beneficiaries">{record.beneficiaries.map(name => names[name]).join(", ")}</td>
+          <td className="number-cell original">{record.currency} {numberFormat.format(Number(record.amount))}</td>
+          <td className="number-cell"><strong>{inr(record.paise)}</strong></td>
+          <td className="number-cell running">{people.map(name => <span key={name}><small>{names[name]}</small><b>{signed(totals.history.get(record.id)?.[name] ?? 0)}</b></span>)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {filtered.length === 0 && <div className="empty-state">
+      <span className="empty-icon"><ReceiptText size={26} strokeWidth={1.6} /></span>
+      <h3>{!ready ? (loading ? "Loading the ledger…" : "Ledger unavailable") : hasFilters ? "No matching transactions" : "No transactions yet"}</h3>
+      <p>{!ready ? (loading ? "Getting the latest records." : "Refresh to try loading the ledger again.") : hasFilters ? "Try another search or clear your filters." : all ? "Choose an expense set to add a payment." : "Add your first payment to start tracking everyone’s share."}</p>
+      {ready && !hasFilters && !all && <button className="button button-secondary" onClick={() => openDraft()}><Plus size={16} /> Add first expense</button>}
+    </div>}
+  </section>;
+
+  const balanceSection = <section className="panel balances-panel" aria-labelledby="balances-heading">
+    <div className="panel-heading"><div><h2 id="balances-heading">Group balances</h2><p>{all ? "Net INR balances across all sets." : "Net amounts per person in INR."}</p></div><Users size={20} className="heading-icon" /></div>
+    <div className="balance-list">{people.map(name => <div className="balance-row" key={name}>
+      <span className="person-name"><Avatar person={name} /><strong>{names[name]}</strong></span>
+      <div className="balance-value"><strong className={totals.balances[name] > 0 ? "positive" : totals.balances[name] < 0 ? "negative" : ""}>{ready ? signed(totals.balances[name]) : "—"}</strong><span>{ready ? netLabel(totals.balances[name]) : "Pending"}</span></div>
+    </div>)}</div>
+  </section>;
+
+  const settlementSection = <section className="panel settlement-panel" aria-labelledby="settlement-heading">
+    <div className="panel-heading"><div><h2 id="settlement-heading">{all ? "Combined settlement" : "Suggested settlements"}</h2><p>{all ? "Net cash transfers across sets." : "Transfers that clear this set’s balances."}</p></div><Repeat2 size={20} className="heading-icon" /></div>
+    {instructions.length ? <div className="transfer-list">{instructions.map(payment => <div className="transfer-row" key={payment.from + ":" + payment.to}>
+      <TransferPeople payment={payment} /><strong>{inr(payment.paise)}</strong>
+      {!all && <button className="text-button" disabled={busy} onClick={() => openDraft(payment)}>Record payment</button>}
+    </div>)}</div> : <div className="settlement-empty"><span className="settlement-check"><Check size={19} /></span><div>
+      <strong>{!ready ? "Balances pending" : all && combined.allocations.length ? "No cash transfers needed" : "All settled up"}</strong>
+      <p>{!ready ? "Transfers appear once the ledger loads." : all && combined.allocations.length ? "Review and record the outstanding offsets between sets." : "There are no outstanding transfers."}</p>
+    </div></div>}
+    <div className="settlement-footer">{all
+      ? <button className="text-button" disabled={!ready || busy || combined.allocations.length === 0} onClick={openReview}>Review all-set settlement</button>
+      : <button className="text-button" disabled={!ready || busy} onClick={() => openDraft({ from: "owner", to: "member2", paise: 0 })}><Plus size={16} /> Record a settlement</button>}</div>
+  </section>;
+
+  return <div className="shell">
+    <aside className="sidebar">
+      <button className="brand" onClick={() => chooseView("Overview")} aria-label="Trio Expenses overview">
+        <span className="brand-icon" aria-hidden="true">¥</span><span><strong>Trio Expenses</strong><small>Shared expense ledger</small></span>
+      </button>
+      <nav aria-label="Ledger navigation">{navigation.map(({ name, icon: Icon }) =>
+        <button key={name} aria-current={view === name ? "page" : undefined} className={view === name ? "nav-active" : ""} onClick={() => chooseView(name)}>
+          <Icon size={19} strokeWidth={1.8} /><span>{name}</span>
+        </button>,
+      )}</nav>
+      <div className="sidebar-bottom">
+        <div className="members"><span className="sidebar-label">Ledger members</span><div className="member-avatars">{people.map(name => <Avatar person={name} key={name} />)}</div><span className="member-names">{names.owner}, {names.member2} &amp; {names.member3}</span></div>
+        <button className="help-button" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /> How balances work</button>
+      </div>
+    </aside>
+    <main className="workspace">
+      <header className="topbar set-topbar">
+        <div className="scope-actions">
+          <label className="filter-select scope-selector"><FolderOpen size={17} /><select aria-label="Expense set" value={active} onChange={event => switchSet(event.target.value)}>{workspace.sets.map(set => <option key={set.id} value={set.id}>{set.name}</option>)}<option value={ALL_SETS}>All sets</option></select><ChevronDown size={14} /></label>
+          <button className="button button-secondary" disabled={!ready || busy} onClick={() => { setFormError(""); setNewSet({ id: crypto.randomUUID(), name: "" }); }}><Plus size={17} /> New set</button>
+        </div>
+        <div className="top-actions">
+          <button className="button button-secondary" disabled={!ready || busy} onClick={() => setExportOpen(true)}><Download size={17} /><span>Export CSV</span></button>
+          {!all && <button className="button button-primary" disabled={!ready || busy} onClick={() => openDraft()}><Plus size={19} /><span>Add expense</span></button>}
+          <form method="post" action={import.meta.env.BASE_URL + "logout"}><button className="button button-secondary">Sign out</button></form>
+        </div>
+      </header>
+      <div className="content">
+        {view === "Overview" && active === JAPAN_SET.id ? <section className="hero" aria-labelledby="page-title">
+          <div className="hero-content"><span className="hero-kicker"><MapPin size={15} /> Japan trip</span><h1 id="page-title">Japan trip ledger</h1><p>Track shared expenses, see who owes whom, and settle up in rupees.</p><span className="hero-currency"><span aria-hidden="true">₹</span> Base currency · INR</span></div>
+        </section> : <div className="page-heading"><h1>{scopeTitle}</h1><p>{view === "Overview" ? (all ? "Review combined balances and settle across expense sets." : "Shared expenses and settlements for this set.") : view === "Transactions" ? "Review, filter and update payments." : "See who owes whom and record repayments as they happen."}</p></div>}
+        {loadError && <div className="error-banner" role="alert"><span>{loadError}</span><button className="text-button" onClick={() => void refresh()}><RefreshCw size={15} /> Refresh</button></div>}
+        {view === "Overview" && <section className="stats" aria-label="Expense totals">
+          <article className="stat-card"><span className="stat-icon stat-green"><Wallet size={20} /></span><span className="stat-label">Total expenses</span><strong>{ready ? inr(totals.total) : "—"}</strong><p>Across all currencies, in INR</p></article>
+          <article className="stat-card"><span className="stat-icon stat-lavender"><ReceiptText size={20} /></span><span className="stat-label">Ledger entries</span><strong>{ready ? totals.ordered.length : "—"}</strong><p>{ready ? countLabel(totals.expenses, "expense") + " · " + countLabel(paymentCount, "settlement") + (allocationCount ? " · " + countLabel(allocationCount, "allocation") : "") : "Expenses and settlements"}</p></article>
+          <article className="stat-card"><span className="stat-icon stat-orange"><ArrowDownUp size={20} /></span><span className="stat-label">{all ? "Net cash to settle" : "To settle"}</span><strong>{ready ? inr(outstanding) : "—"}</strong><p>{ready ? countLabel(instructions.length, "suggested transfer") : "Pending group totals"}</p></article>
+        </section>}
+        {view !== "Transactions" && <div className="summary-grid">{balanceSection}{settlementSection}</div>}
+        {view === "Settlements" && <section className="panel totals-panel" aria-labelledby="summary-heading">
+          <div className="panel-heading"><div><h2 id="summary-heading">Expense summary</h2><p>Expense contributions and shares for {all ? "all sets" : "this set"}.</p></div><ChartNoAxesColumn size={20} className="heading-icon" /></div>
+          <div className="table-scroll"><table><thead><tr><th>Person</th><th className="number-cell">Expenses paid</th><th className="number-cell">Expense share</th><th className="number-cell">Net after settlements</th></tr></thead><tbody>
+            {people.map(name => <tr key={name}><td><span className="payer"><Avatar person={name} small />{names[name]}</span></td><td className="number-cell">{ready ? inr(totals.paid[name]) : "—"}</td><td className="number-cell">{ready ? inr(totals.shares[name]) : "—"}</td><td className="number-cell"><strong>{ready ? signed(totals.balances[name]) : "—"}</strong></td></tr>)}
+          </tbody></table></div>
+        </section>}
+        {view !== "Settlements" && ledgerSection}
+        <footer className="page-footer"><span><Banknote size={16} /> Balances and settlements are shown in INR.</span><button className="text-button" disabled={loading} onClick={() => void refresh()}><RefreshCw size={15} /> {loading ? "Refreshing…" : "Refresh ledger"}</button></footer>
+      </div>
+    </main>
+    {notice && <div className="toast" role="status"><Check size={18} /> {notice}</div>}
+
+    {newSet && <Modal title="New expense set" close={() => { if (!busy) setNewSet(null); }}>
+      <form className="dialog-body" onSubmit={createSet}>
+        <label className="field"><span>Set name</span><input required maxLength={80} placeholder="e.g. Real estate expenses" value={newSet.name} onChange={event => setNewSet({ ...newSet, name: event.target.value })} /></label>
+        {formError && <p className="form-error" role="alert">{formError}</p>}
+        <div className="dialog-actions"><button type="button" className="button button-secondary" disabled={busy} onClick={() => setNewSet(null)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? "Creating…" : "Create set"}</button></div>
+      </form>
+    </Modal>}
+
+    {review && <Modal title={review.saved ? "Recorded combined settlement" : "Review combined settlement"} close={() => { if (!busy) setReview(null); }}>
+      <form className="dialog-body settlement-review" onSubmit={recordCombined}>
+        {review.saved && <p>Recorded {displayDate(review.saved.date)}</p>}
+        <section aria-label="Actual payments">
+          <h3>{review.saved ? "Recorded cash transfers" : "Cash transfers to make"}</h3>
+          {review.plan.payments.length ? review.plan.payments.map(payment =>
+            <div className="transfer-row" key={payment.from + ":" + payment.to}><TransferPeople payment={payment} /><strong>{inr(payment.paise)}</strong></div>,
+          ) : <p>No cash transfers are needed. The amounts below offset each other.</p>}
+        </section>
+        <section aria-label="Expense set allocations">
+          <h3>Allocations by expense set</h3>
+          <p>{review.saved ? "These allocations cleared the balances in each set." : "These ledger entries clear each set’s balances. Send only the cash transfers listed above."}</p>
+          {[...reviewAllocations].map(([setId, allocations]) => <div className="review-set" key={setId}>
+            <h4>{setNames.get(setId)}</h4>
+            {allocations.map(payment => <div className="transfer-row" key={payment.from + ":" + payment.to}><TransferPeople payment={payment} /><strong>{inr(payment.paise)}</strong></div>)}
+          </div>)}
+        </section>
+        {!review.saved && review.plan.payments.length > 0 && <label className="review-confirm"><input type="checkbox" checked={review.acknowledged} onChange={event => setReview({ ...review, acknowledged: event.target.checked })} /> I’ve made the cash transfers listed above.</label>}
+        {(formError || reviewStale) && <p className="form-error" role="alert">{formError || "Balances changed. Review the updated plan before recording."}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="button button-secondary" disabled={busy} onClick={() => setReview(null)}>{review.saved ? "Close" : "Cancel"}</button>
+          {!review.saved && (reviewStale
+            ? <button type="button" className="button button-primary" disabled={busy} onClick={openReview}>Review updated plan</button>
+            : <button className="button button-primary" disabled={busy || !review.plan.allocations.length || (review.plan.payments.length > 0 && !review.acknowledged)}>{busy ? "Recording…" : review.plan.payments.length ? "Record settlement" : "Record offsets"}</button>)}
+        </div>
+      </form>
+    </Modal>}
+
+    {draft && <Modal title={deleting ? "Delete transaction?" : draft.revision ? "Edit transaction" : draft.kind === "expense" ? "Add an expense" : "Record a settlement"} close={() => { if (!busy) setDraft(null); }}>
+      {deleting ? <div className="dialog-body">
+        <p>Delete “{draft.description}”? The balances will be recalculated.</p>
+        {formError && <p className="form-error" role="alert">{formError}</p>}
+        <div className="dialog-actions"><button className="button button-secondary" disabled={busy} onClick={() => setDeleting(false)}>Go back</button><button className="button button-danger" disabled={busy} onClick={() => void remove()}>{busy ? "Deleting…" : "Delete transaction"}</button></div>
+      </div> : <form className="dialog-body" onSubmit={save}>
+        <p className="draft-scope">Expense set · {setNames.get(draft.setId)}</p>
+        <div className="form-grid">
+          <label className="field"><span>Payment date</span><input type="date" required value={draft.date} onChange={event => updateDraft({ date: event.target.value })} /></label>
+          <label className="field"><span>Paid by</span><span className="select-wrap"><select value={draft.payer} onChange={event => {
+            const payer = event.target.value as Person;
+            updateDraft({ payer, beneficiaries: draft.kind === "settlement" && draft.beneficiaries.includes(payer) ? [] : draft.beneficiaries });
+          }}>{people.map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={15} /></span></label>
+          <label className="field full"><span>Description</span><input required maxLength={120} placeholder={draft.kind === "expense" ? "e.g. Train tickets to Osaka" : "e.g. Bank transfer"} value={draft.description} onChange={event => updateDraft({ description: event.target.value })} /></label>
+          {draft.kind === "expense" ? <label className="field full"><span>Category</span><span className="select-wrap"><select value={draft.category} onChange={event => updateDraft({ category: event.target.value as Category })}>{categories.map(name => <option key={name}>{name}</option>)}</select><ChevronDown size={15} /></span></label>
+            : <label className="field full"><span>Paid to</span><span className="select-wrap"><select required value={draft.beneficiaries[0] ?? ""} onChange={event => updateDraft({ beneficiaries: event.target.value ? [event.target.value as Person] : [] })}><option value="">Choose a recipient</option>{people.filter(name => name !== draft.payer).map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={15} /></span></label>}
+          <label className="field"><span>Original amount</span><input required type="number" min="0.001" step="0.001" max="999999999.999" inputMode="decimal" placeholder="0.00" value={draft.amount} onChange={event => updateDraft({ amount: event.target.value })} /></label>
+          <label className="field"><span>Currency</span><span className="select-wrap"><select value={draft.currency} onChange={event => {
+            const currency = event.target.value as Currency;
+            updateDraft({ currency, rate: currency === "INR" ? "1" : "" });
+          }}>{currencies.map(code => <option key={code}>{code}</option>)}</select><ChevronDown size={15} /></span></label>
+          {draft.currency !== "INR" && <label className="field full"><span>Exchange rate · INR per 1 {draft.currency}</span><input required type="number" min="0.0000000001" max="999999.9999999999" step="any" inputMode="decimal" placeholder="Enter the rate you want to use" value={draft.rate} onChange={event => updateDraft({ rate: event.target.value })} /></label>}
+          {draft.kind === "expense" && <fieldset className="field full benefit-field"><legend>Who benefited?</legend><div className="checkboxes">{people.map(name => <label key={name} className="check-option"><input type="checkbox" checked={draft.beneficiaries.includes(name)} onChange={event => updateDraft({ beneficiaries: event.target.checked ? [...draft.beneficiaries, name] : draft.beneficiaries.filter(value => value !== name) })} />{names[name]}</label>)}</div></fieldset>}
+          <label className="field full"><span>Receipt note <small>(optional)</small></span><textarea rows={2} maxLength={2000} placeholder="Receipt reference, link, or payment details" value={draft.note} onChange={event => updateDraft({ note: event.target.value })} /></label>
+        </div>
+        <div className="conversion">
+          <div><span>Converted amount</span><strong>{estimate === null ? "—" : inr(estimate)}</strong></div>
+          {draftShares && draft.beneficiaries.length > 0 && <small>{draft.beneficiaries.map(name => names[name] + " " + inr(draftShares[name])).join(" · ")}</small>}
+        </div>
+        {formError && <p className="form-error" role="alert">{formError}</p>}
+        <div className="dialog-actions">{draft.revision && <button type="button" className="text-button delete-action" disabled={busy} onClick={() => setDeleting(true)}>Delete</button>}<button type="button" className="button button-secondary" disabled={busy} onClick={() => setDraft(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving…" : "Save transaction"}</button></div>
+      </form>}
+    </Modal>}
+
+    {exportOpen && <Modal title="Export CSV" close={() => setExportOpen(false)}><div className="dialog-body export-options">
+      <button className="export-option" onClick={exportTransactions}><ReceiptText size={21} /><span><strong>Transactions</strong><small>{filtered.length} matching entries with receipt notes and running balances</small></span><Download size={18} /></button>
+      <button className="export-option" onClick={exportSummary}><ChartNoAxesColumn size={21} /><span><strong>Balance summary</strong><small>Balances and suggested transfers for {scopeTitle}</small></span><Download size={18} /></button>
+    </div></Modal>}
+    {helpOpen && <Modal title="How balances work" close={() => setHelpOpen(false)}><div className="dialog-body help-copy">
+      <p><strong>Convert.</strong> Enter the INR value of one unit of the original currency. The ledger saves that rate with the payment and rounds the converted total to the nearest paise.</p>
+      <p><strong>Split.</strong> Each expense is divided equally among the people you select. Leftover paise are allocated in the order {people.map(name => names[name]).join(", ")}.</p>
+      <p><strong>Settle.</strong> A positive balance is money to receive and a negative balance is money to pay. Record each repayment in its set, or choose All sets to review net cash transfers and allocations together.</p>
+      <p><strong>Review.</strong> Running balances follow payment-date order within the selected scope. Search and filters change the transaction list.</p>
+    </div></Modal>}
+  </div>;
+}

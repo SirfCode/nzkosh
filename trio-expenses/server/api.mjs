@@ -1,0 +1,105 @@
+import { Router, json } from "express";
+import { z } from "zod";
+import { categories, currencies, people, toPaise, validDate } from "../src/ledger.ts";
+import { JAPAN_SET, normalizeSetName } from "../src/expense-sets.ts";
+import { LedgerConflict } from "./store.mjs";
+
+const person = z.enum(people);
+const safeInt = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const date = z.string().refine(validDate);
+const setId = z.union([z.literal(JAPAN_SET.id), z.string().uuid()]);
+const fields = z.object({
+  kind: z.enum(["expense", "settlement"]),
+  description: z.string().trim().min(1).max(120),
+  payer: person,
+  beneficiaries: z.array(person).min(1).max(3),
+  category: z.enum([...categories, "Settlement"]),
+  amount: z.string().trim().max(16),
+  currency: z.enum(currencies),
+  rate: z.string().trim().max(24),
+  note: z.string().trim().max(2000),
+});
+const transaction = fields.extend({
+  id: z.string().uuid(),
+  date,
+  revision: z.number().int().positive().max(2147483646).optional(),
+  setId: setId.optional(),
+});
+
+const payment = z.object({ from: person, to: person, paise: safeInt.positive() })
+  .refine(item => item.from !== item.to);
+const allocation = z.object({ from: person, to: person, paise: safeInt.positive(), setId })
+  .refine(item => item.from !== item.to);
+const sourceData = z.object({
+  sets: z.array(z.object({
+    id: z.string().uuid(), name: z.string().min(1).max(80), name_key: z.string().min(1),
+  })),
+  entries: z.array(z.object({
+    id: z.string().uuid(), date, created: safeInt, revision: z.number().int().positive().max(2147483647),
+    set_id: z.string().uuid().nullable(), details: fields.extend({ paise: safeInt.positive() }),
+  })),
+  runs: z.array(z.object({
+    id: z.string().uuid(), date, created: safeInt,
+    details: z.object({ payments: z.array(payment), allocations: z.array(allocation).min(1) }),
+  })),
+  revision: safeInt,
+});
+
+function respond(res, outcome) {
+  res.status(outcome.status).json(outcome.value);
+}
+
+export function ledgerRouter(store, sameOrigin) {
+  const router = Router();
+  router.get("/", async (_req, res) => res.json(await store.read()));
+  router.use((req, res, next) => {
+    if (!sameOrigin(req)) return res.status(403).json({ error: "Open Trio Expenses to update the ledger." });
+    next();
+  }, json({ limit: "24kb" }));
+  router.post("/", async (req, res) => {
+    if (req.body?.action === "createSet") {
+      const { id, name } = z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(80) }).parse(req.body);
+      const nameKey = normalizeSetName(name);
+      if (!nameKey || [normalizeSetName(JAPAN_SET.name), "all sets"].includes(nameKey)) {
+        return res.status(400).json({ error: "Choose a different set name." });
+      }
+      return respond(res, await store.createSet({ id, name, nameKey }));
+    }
+    if (req.body?.action === "recordCombined") {
+      const parsed = z.object({ id: z.string().uuid(), revision: safeInt }).parse(req.body);
+      return respond(res, await store.recordCombined(parsed));
+    }
+    const { id, date, revision, setId, ...details } = transaction.parse(req.body);
+    details.beneficiaries = people.filter(person => details.beneficiaries.includes(person));
+    const settlement = details.kind === "settlement";
+    if (settlement && (details.beneficiaries.length !== 1 || details.beneficiaries[0] === details.payer)) {
+      return res.status(400).json({ error: "Choose a recipient other than the payer." });
+    }
+    if ((details.category === "Settlement") !== settlement) return res.status(400).json({ error: "Choose a valid category." });
+    if (details.currency === "INR") details.rate = "1";
+    const paise = toPaise(details.amount, details.rate);
+    if (paise === null) return res.status(400).json({ error: "Enter a valid amount and exchange rate." });
+    return respond(res, await store.saveEntry({ id, date, revision, setId, details: { ...details, paise } }));
+  });
+  router.delete("/", async (req, res) => respond(res, await store.removeEntry(
+    z.object({ id: z.string().uuid(), revision: z.number().int().positive() }).parse(req.body),
+  )));
+  return router;
+}
+
+export function importRouter(store, authorize) {
+  const router = Router();
+  router.post("/", authorize, json({ limit: "2mb" }), async (req, res) =>
+    respond(res, await store.importOnce(sourceData.parse(req.body))),
+  );
+  return router;
+}
+
+export function apiError(error, _req, res, _next) {
+  if (error instanceof LedgerConflict) return res.status(409).json({ error: error.message });
+  if (error instanceof z.ZodError || ["entity.parse.failed", "entity.too.large"].includes(error.type)) {
+    return res.status(400).json({ error: "Check the transaction or migration details." });
+  }
+  console.error("Trio Expenses request failed.");
+  return res.status(500).json({ error: "Couldn’t complete this operation. Try again." });
+}
