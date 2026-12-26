@@ -1,12 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import express, { urlencoded } from "express";
+import express, { json } from "express";
 import cookieSession from "cookie-session";
 import { rateLimit } from "express-rate-limit";
 import pg from "pg";
+import { OAuth2Client } from "google-auth-library";
 import { createStore } from "./store.mjs";
 import { apiError, importRouter, ledgerRouter } from "./api.mjs";
+import { googleLoginPage, hasGoogleSession, newGoogleChallenge, readGoogleSettings, verifyGoogleSignIn } from "./google-sign-in.mjs";
 
 const urlRoot = "/trio-expenses";
 const ttl = 12 * 60 * 60 * 1000;
@@ -14,12 +16,14 @@ const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
-const { DATABASE_URL, TRIO_PASSWORD, TRIO_SESSION_KEY, TRIO_IMPORT_TOKEN, RENDER_EXTERNAL_HOSTNAME } = process.env;
+const { DATABASE_URL, TRIO_SESSION_KEY, TRIO_IMPORT_TOKEN, RENDER_EXTERNAL_HOSTNAME } = process.env;
 const importExpiresAt = Date.parse(process.env.TRIO_IMPORT_EXPIRES_AT ?? "");
-if (!DATABASE_URL || !TRIO_PASSWORD || !TRIO_SESSION_KEY) throw new Error("Trio Expenses is missing required environment settings.");
+if (!DATABASE_URL || !TRIO_SESSION_KEY) throw new Error("Trio Expenses is missing required environment settings.");
 const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 pool.on("error", () => console.error("Trio Expenses database connection failed."));
 const store = createStore(pool);
+const googleSettings = readGoogleSettings(process.env);
+const google = new OAuth2Client(googleSettings.clientId);
 
 const origins = new Set(["https://nzkosh.com", "https://www.nzkosh.com"]);
 if (RENDER_EXTERNAL_HOSTNAME) origins.add("https://" + RENDER_EXTERNAL_HOSTNAME);
@@ -38,10 +42,6 @@ const build = new URL("../dist/", import.meta.url);
 const html = readFileSync(new URL("index.html", build), "utf8");
 const profileJson = JSON.stringify(profile).replaceAll("<", "\\u003c");
 const ledgerHtml = html.replace("__TRIO_PROFILE__", () => profileJson);
-
-function loginPage(message = "") {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Trio Expenses</title><link rel="icon" href="${urlRoot}/favicon.svg"><style>body{min-height:100vh;margin:0;display:grid;place-items:center;background:#f4f7f4;color:#142824;font:16px system-ui}main{width:min(360px,calc(100% - 64px));box-sizing:border-box;padding:28px;background:white;border:1px solid #dce5df;border-radius:12px}h1{margin:0 0 8px}p{line-height:1.5}label,input,button{display:block;width:100%;box-sizing:border-box}input,button{font:inherit;border-radius:7px;padding:10px;margin-top:8px}input{border:1px solid #7d9187}button{background:#104e43;color:white;border:0;margin-top:14px;cursor:pointer}.error{color:#873735}</style></head><body><main><h1>Trio Expenses</h1><p>Sign in to open your private ledger.</p>${message ? `<p class="error" role="alert">${message}</p>` : ""}<form method="post" action="${urlRoot}/login"><label for="password">Password</label><input id="password" type="password" name="password" required maxlength="256" autocomplete="current-password"><button>Sign in</button></form></main></body></html>`;
-}
 
 app.get("/healthz", async (_req, res) => {
   await pool.query('SELECT 1 FROM "TE_ledger_state" WHERE id = 1');
@@ -63,31 +63,46 @@ app.use(urlRoot + "/internal/import", importRouter(store, (req, res, next) => {
   next();
 }));
 app.use(urlRoot, cookieSession({
-  name: "__Secure-trio", keys: [TRIO_SESSION_KEY], secure: true, httpOnly: true, sameSite: "strict",
+  name: "__Secure-trio-google", keys: [TRIO_SESSION_KEY], secure: true, httpOnly: true, sameSite: "strict",
   path: urlRoot, maxAge: ttl,
 }));
 
 function signedIn(req) {
-  return Boolean(req.session?.owner && req.session.expiresAt > Date.now());
+  return hasGoogleSession(req.session, googleSettings.allowedEmails);
 }
 app.post(urlRoot + "/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 12 }),
-  urlencoded({ extended: false, limit: "4kb" }), (req, res) => {
-    if (!sameOrigin(req)) return res.status(403).send(loginPage("Open the Trio Expenses sign-in page and try again."));
-    if (!matches(TRIO_PASSWORD, req.body?.password)) return res.status(401).send(loginPage("That password didn't match."));
-    req.session = { owner: true, expiresAt: Date.now() + ttl };
-    res.redirect(303, urlRoot + "/");
+  json({ limit: "16kb" }), async (req, res) => {
+    if (!sameOrigin(req)) return res.status(403).json({ error: "Open Trio Expenses to sign in." });
+    const result = await verifyGoogleSignIn({
+      credential: req.body?.credential,
+      challenge: req.session?.challenge,
+      settings: googleSettings,
+      verifyIdToken: input => google.verifyIdToken(input),
+    });
+    if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+    req.session = { googleSub: result.sub, email: result.email, expiresAt: Date.now() + ttl };
+    return res.status(200).json({ signedIn: true });
   });
 app.post(urlRoot + "/logout", (req, res) => {
   if (!sameOrigin(req)) return res.status(403).end();
   req.session = null;
   res.redirect(303, urlRoot + "/");
 });
-app.get([urlRoot, urlRoot + "/"], (req, res) =>
-  res.type("html").send(signedIn(req) ? ledgerHtml : loginPage()),
-);
+app.get([urlRoot, urlRoot + "/"], (req, res) => {
+  if (signedIn(req)) return res.type("html").send(ledgerHtml);
+  const challenge = newGoogleChallenge();
+  req.session = { challenge };
+  res.set({
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data:",
+  });
+  return res.type("html").send(googleLoginPage({ urlRoot, clientId: googleSettings.clientId, nonce: challenge.nonce }));
+});
 app.use(urlRoot + "/api/ledger", (req, res, next) => signedIn(req) ? next() : res.status(401).json({ error: "Sign in to open the ledger." }),
   ledgerRouter(store, sameOrigin));
 app.get(urlRoot + "/favicon.svg", (_req, res) => res.sendFile(fileURLToPath(new URL("favicon.svg", build))));
+app.get(urlRoot + "/google-login.js", (_req, res) => res.sendFile(fileURLToPath(new URL("google-login.js", build))));
 app.use(urlRoot, (req, res, next) => signedIn(req) ? next() : res.status(401).end(),
   express.static(fileURLToPath(build), { index: false }));
 app.use(apiError);

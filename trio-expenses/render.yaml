@@ -14,7 +14,9 @@ services:
         fromDatabase:
           name: synergy-care-db-staging
           property: connectionString
-      - key: TRIO_PASSWORD
-        generateValue: true
+      - key: TRIO_GOOGLE_CLIENT_ID
+        sync: false
+      - key: TRIO_ALLOWED_EMAILS
+        sync: false
       - key: TRIO_SESSION_KEY
         generateValue: true
