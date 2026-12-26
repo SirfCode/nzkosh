@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/trio-expenses",
+      "destination": "https://trio-expenses-j0ef.onrender.com/trio-expenses/"
+    },
+    {
+      "source": "/trio-expenses/:path*",
+      "destination": "https://trio-expenses-j0ef.onrender.com/trio-expenses/:path*"
+    }
+  ]
+}
