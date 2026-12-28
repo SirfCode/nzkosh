@@ -6,6 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { apiError } from "../server/api.mjs";
 import { createStore, LedgerForbidden } from "../server/store.mjs";
 import { createWorkspaces } from "../server/workspaces.mjs";
+import { moveTrioTables, useTrioSchema } from "../server/trio-schema.mjs";
 import { summarize } from "../src/ledger.ts";
 
 test("isolates workspaces, distinguishes viewers from participants, and preserves pending approvals", async () => {
@@ -102,6 +103,32 @@ test("isolates workspaces, distinguishes viewers from participants, and preserve
     assert.equal((await ledger(viewer, "GET").read(actor(viewer))).entries.length, 1);
     await ledger(editor, "POST").decide(decision, actor(editor));
     assert.equal((await ledger(viewer, "GET").read(actor(viewer))).entries.length, 2);
+    const privateBefore = await ledger(admin, "GET", owner).read(owner);
+    const trioActor = actor(shishir);
+    const trio = workspaces.scopedStore("trio", shishir, "POST", trioActor);
+    const trioEntry = { ...entry, id: randomUUID(), details: { ...entry.details, beneficiaries: ["member2"] } };
+    await trio.saveEntry(trioEntry, trioActor);
+    const reviewer = actor(admin);
+    const trioReviewer = workspaces.scopedStore("trio", admin, "POST", reviewer);
+    await trioReviewer.decide({ id: trioEntry.id, decision: "approved" }, reviewer);
+    await trio.saveEntry({ ...trioEntry, id: randomUUID() }, trioActor);
+    const trioBefore = await trio.read(trioActor);
+    assert.equal(trioBefore.entries.length, 1);
+    assert.equal(trioBefore.requests.filter(request => !request.decision).length, 1);
+    await moveTrioTables(pool);
+    await moveTrioTables(pool);
+    assert.deepEqual(await trio.read(trioActor), trioBefore);
+    assert.deepEqual(await ledger(admin, "GET", owner).read(owner), privateBefore);
+    const trioImportStore = createStore({ connect: () => pool.connect(), scope: useTrioSchema });
+    assert.deepEqual((await trioImportStore.read()).entries, trioBefore.entries);
+    const { rows: [locations] } = await client.query(`
+      SELECT to_regclass('public."TE_ledger"') IS NULL AS public_ledger_removed,
+             to_regclass('lk_trio."TE_ledger"') IS NOT NULL AS trio_ledger_present,
+             to_regclass('public."LK_workspaces"') IS NOT NULL AS workspaces_still_public,
+             to_regclass('public."LK_members"') IS NOT NULL AS members_still_public
+    `);
+    assert.deepEqual(locations, { public_ledger_removed: true, trio_ledger_present: true,
+      workspaces_still_public: true, members_still_public: true });
     assert.equal((await post("/" + id, admin, { action: "member", email: viewer, role: "remove" })).status, 303);
     await assert.rejects(ledger(viewer, "GET").read(actor(viewer)), LedgerForbidden);
   } finally {

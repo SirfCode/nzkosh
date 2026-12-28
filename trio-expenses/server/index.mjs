@@ -6,7 +6,8 @@ import cookieSession from "cookie-session";
 import { rateLimit } from "express-rate-limit";
 import pg from "pg";
 import { OAuth2Client } from "google-auth-library";
-import { createStore } from "./store.mjs";
+import { createStore, transact } from "./store.mjs";
+import { useTrioSchema } from "./trio-schema.mjs";
 import { apiError, importRouter, ledgerRouter } from "./api.mjs";
 import { googleLoginPage, newGoogleChallenge, readGoogleSettings, verifyGoogleSignIn } from "./google-sign-in.mjs";
 import { createWorkspaces, validFormToken } from "./workspaces.mjs";
@@ -23,7 +24,7 @@ const importExpiresAt = Date.parse(process.env.TRIO_IMPORT_EXPIRES_AT ?? "");
 if (!DATABASE_URL || !TRIO_SESSION_KEY) throw new Error("LedgerKosh is missing required environment settings.");
 const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 pool.on("error", () => console.error("LedgerKosh database connection failed."));
-const store = createStore(pool);
+const store = createStore({ connect: () => pool.connect(), scope: useTrioSchema });
 const googleSettings = readGoogleSettings(process.env);
 const google = new OAuth2Client(googleSettings.clientId);
 
@@ -46,8 +47,13 @@ const build = new URL("../dist/", import.meta.url);
 const html = readFileSync(new URL("index.html", build), "utf8");
 
 app.get("/healthz", async (_req, res) => {
-  await pool.query('SELECT 1 FROM "TE_ledger_state" WHERE id = 1');
-  res.set("Cache-Control", "no-store").json({ status: "ok", version });
+  const trioSchema = await transact(pool, async conn => {
+    const schema = await useTrioSchema(conn);
+    const result = await conn.query('SELECT 1 FROM "TE_ledger_state" WHERE id = 1');
+    if (result.rowCount !== 1) throw new Error("Trio ledger state is missing.");
+    return schema;
+  });
+  res.set("Cache-Control", "no-store").json({ status: "ok", version, trioSchema });
 });
 app.get("/", (_req, res) => res.redirect(302, urlRoot + "/"));
 app.get(/^\/trio-expenses(?:\/|$)/, (req, res) => {

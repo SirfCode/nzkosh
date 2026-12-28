@@ -4,6 +4,7 @@ import { z } from "zod";
 import { createStore, LedgerConflict, LedgerForbidden, schema, transact } from "./store.mjs";
 import { JAPAN_SET } from "../src/expense-sets.ts";
 import { participantOrder } from "../src/ledger.ts";
+import { useTrioSchema } from "./trio-schema.mjs";
 
 const SUPER_ADMIN = "glidekosh@gmail.com";
 const TRIO_ADMIN = "sirfshishir@gmail.com";
@@ -81,7 +82,8 @@ export function createWorkspaces(pool, profile, existingEmails) {
         actor.participants = participantOrder(current.participants);
         actor.role = current.role;
         actor.names = current.participants;
-        if (id !== TRIO) await conn.query(`SET LOCAL search_path TO "lk_${id}", pg_catalog`);
+        if (id === TRIO) await useTrioSchema(conn);
+        else await conn.query(`SET LOCAL search_path TO "lk_${id}", pg_catalog`);
       },
     }, id === TRIO ? JAPAN_SET : { id: JAPAN_SET.id, name: "General" });
   }
