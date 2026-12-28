@@ -27,14 +27,16 @@ test("isolates workspaces, distinguishes viewers from participants, and preserve
   const workspaces = createWorkspaces(pool, { owner: "Shishir", member2: "Sameer", member3: "Rakesh" },
     new Set([shishir, admin, "rakesh@gmail.com"]));
   const app = express();
-  app.use((req, _res, next) => { req.session = { email: req.get("x-test-email") }; next(); });
-  app.use("/workspaces", workspaces.router("", () => true, "1.1.0"));
+  const formToken = "a".repeat(64);
+  app.use((req, _res, next) => { req.session = { email: req.get("x-test-email"), formToken }; next(); });
+  app.use("/workspaces", workspaces.router("", "1.1.2"));
   app.use(apiError);
   const server = app.listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
   const root = "http://127.0.0.1:" + server.address().port + "/workspaces";
-  const post = (path, email, body) => fetch(root + path, {
-    method: "POST", headers: { "x-test-email": email }, body: new URLSearchParams(body), redirect: "manual",
+  const post = (path, email, body, tokenFields = { formToken }) => fetch(root + path, {
+    method: "POST", headers: { "x-test-email": email, origin: "null" },
+    body: new URLSearchParams({ ...body, ...tokenFields }), redirect: "manual",
   });
   try {
     await createStore(pool).initialize();
@@ -44,7 +46,13 @@ test("isolates workspaces, distinguishes viewers from participants, and preserve
     assert.equal((await workspaces.get("trio", shishir)).approval_required, true);
     assert.equal((await workspaces.get("trio", platform)).role, "admin");
     assert.equal((await post("", admin, { name: "Private", email: admin, participant: "Sameer" })).status, 403);
-    assert.equal((await post("", platform, { name: "Private", email: admin, participant: "Sameer" })).status, 303);
+    const createForm = await fetch(root, { headers: { "x-test-email": platform } }).then(res => res.text());
+    const renderedToken = createForm.match(/name="formToken" value="([a-f0-9]+)"/)?.[1];
+    assert.equal(renderedToken, formToken);
+    const create = { name: "Private", email: admin, participant: "Sameer" };
+    assert.equal((await post("", platform, create, {})).status, 403);
+    assert.equal((await post("", platform, create, { formToken: "b".repeat(64) })).status, 403);
+    assert.equal((await post("", platform, create, { formToken: renderedToken })).status, 303);
     const { rows: [{ id }] } = await client.query('SELECT id FROM public."LK_workspaces" WHERE id <> $1', ["trio"]);
     assert.equal((await workspaces.get(id, platform)).role, "admin");
     assert.equal(await workspaces.get(id, shishir), null);

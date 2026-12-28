@@ -24,7 +24,7 @@ const navigation = [
   { name: "Settlements", icon: Repeat2 },
 ] as const;
 const profile = JSON.parse(document.getElementById("trio-profile")?.textContent ?? "{}") as {
-  id: string; version: string; name: string; names: Record<Person, string>; role: "admin" | "editor" | "viewer"; approvalRequired: boolean;
+  id: string; version: string; name: string; names: Record<Person, string>; role: "admin" | "editor" | "viewer"; approvalRequired: boolean; formToken: string;
 };
 let names = profile.names;
 let people = participantOrder(names);
@@ -520,7 +520,7 @@ export default function LedgerApp() {
         <div className="top-actions">
           <button className="button button-secondary" disabled={!ready || busy} onClick={() => setExportOpen(true)}><Download size={17} /><span>Export CSV</span></button>
           {canEdit && !all && <button className="button button-primary" disabled={!ready || busy} onClick={() => openDraft()}><Plus size={19} /><span>Add expense</span></button>}
-          <form method="post" action={import.meta.env.BASE_URL + "logout"}><button className="button button-secondary">Sign out</button></form>
+          <form method="post" action={import.meta.env.BASE_URL + "logout"}><input type="hidden" name="formToken" value={profile.formToken} /><button className="button button-secondary">Sign out</button></form>
         </div>
       </header>
       <div className="content">

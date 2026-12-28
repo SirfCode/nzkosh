@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { Router, urlencoded } from "express";
 import { z } from "zod";
 import { createStore, LedgerConflict, LedgerForbidden, schema, transact } from "./store.mjs";
@@ -16,6 +16,17 @@ const workspaceId = /^(?:trio|[a-f0-9]{32})$/;
 const writable = role => role === "admin" || role === "editor";
 const escape = value => String(value).replace(/[&<>"']/g, char =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+export function validFormToken(req) {
+  const expected = req.session?.formToken;
+  const submitted = req.body?.formToken;
+  const tokenPattern = /^[a-f0-9]{64}$/;
+  if (typeof expected !== "string" || typeof submitted !== "string" ||
+      !tokenPattern.test(expected) || !tokenPattern.test(submitted)) return false;
+  return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(submitted, "hex"));
+}
+
+const formTokenInput = req => `<input type="hidden" name="formToken" value="${escape(req.session.formToken)}">`;
 
 export function createWorkspaces(pool, profile, existingEmails) {
   async function get(id, email, client = pool) {
@@ -75,7 +86,7 @@ export function createWorkspaces(pool, profile, existingEmails) {
     }, id === TRIO ? JAPAN_SET : { id: JAPAN_SET.id, name: "General" });
   }
 
-  function router(root, sameOrigin, version) {
+  function router(root, version) {
     const routes = Router();
     const page = (res, title, content) => res.type("html").send(`<!doctype html><html lang="en">
       <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -94,17 +105,22 @@ export function createWorkspaces(pool, profile, existingEmails) {
       const links = rows.map(row => `<li><a href="${root}/?workspace=${row.id}">${escape(row.name)}</a> · ${row.role}
         ${row.role === "admin" ? `· <a href="${root}/workspaces/${row.id}">Settings</a>` : ""}</li>`).join("");
       const create = isPlatformAdmin ? `<h2>Create workspace</h2><form method="post" action="${root}/workspaces">
+        ${formTokenInput(req)}
         <label>Workspace name <input name="name" required maxlength="80"></label>
         <label>Admin Gmail address <input name="email" type="email" required></label>
         <label>First participant name <input name="participant" required maxlength="80"></label>
         <button>Create workspace</button></form>` : "";
       page(res, "Workspaces", (links ? `<ul>${links}</ul>` : "<p>You don’t have any workspace memberships.</p>")
-        + create + `<form method="post" action="${root}/logout"><button>Sign out</button></form>`);
+        + create + `<form method="post" action="${root}/logout">${formTokenInput(req)}<button>Sign out</button></form>`);
     });
+    routes.use(urlencoded({ extended: false, limit: "8kb" }));
     routes.use((req, res, next) => {
-      if (req.method === "POST" && !sameOrigin(req)) return res.sendStatus(403);
+      if (req.method === "POST" && !validFormToken(req)) {
+        return page(res.status(403), "Refresh the workspace form",
+          `<p>This form has expired. <a href="${root}/workspaces">Return to Workspaces</a> and try again.</p>`);
+      }
       next();
-    }, urlencoded({ extended: false, limit: "8kb" }));
+    });
     routes.post("/", async (req, res) => {
       if (req.session.email !== SUPER_ADMIN) throw new LedgerForbidden("Only the platform admin can create workspaces.");
       const { name, email, participant } = z.object({ name: label, email: emailField, participant: label }).parse(req.body);
@@ -125,14 +141,14 @@ export function createWorkspaces(pool, profile, existingEmails) {
       const accounts = rows.map(member => `<li>${escape(member.email)} · ${member.role}</li>`).join("");
       const participants = Object.values(row.participants).map(name => `<li>${escape(name)}</li>`).join("");
       page(res, row.name + " settings", `
-        <form method="post"><input type="hidden" name="action" value="approval">
+        <form method="post">${formTokenInput(req)}<input type="hidden" name="action" value="approval">
         <label><input type="checkbox" name="required" ${row.approval_required ? "checked" : ""}> Require transaction approval</label>
         <button>Save approval setting</button></form>
         <h2>Participants</h2><ul>${participants}</ul>
-        <form method="post"><input type="hidden" name="action" value="participant">
+        <form method="post">${formTokenInput(req)}<input type="hidden" name="action" value="participant">
         <label>Name <input name="name" required maxlength="80"></label><button>Add participant</button></form>
         <h2>Sign-in access</h2><ul>${accounts}</ul>
-        <form method="post"><input type="hidden" name="action" value="member">
+        <form method="post">${formTokenInput(req)}<input type="hidden" name="action" value="member">
         <label>Gmail address <input name="email" type="email" required></label>
         <label>Access <select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="remove">Remove access</option></select></label>
         <button>Update access</button></form>

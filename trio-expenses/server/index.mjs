@@ -1,7 +1,7 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import express, { json } from "express";
+import express, { json, urlencoded } from "express";
 import cookieSession from "cookie-session";
 import { rateLimit } from "express-rate-limit";
 import pg from "pg";
@@ -9,7 +9,7 @@ import { OAuth2Client } from "google-auth-library";
 import { createStore } from "./store.mjs";
 import { apiError, importRouter, ledgerRouter } from "./api.mjs";
 import { googleLoginPage, newGoogleChallenge, readGoogleSettings, verifyGoogleSignIn } from "./google-sign-in.mjs";
-import { createWorkspaces } from "./workspaces.mjs";
+import { createWorkspaces, validFormToken } from "./workspaces.mjs";
 import { participantOrder } from "../src/ledger.ts";
 
 const urlRoot = "/trio-expenses";
@@ -72,6 +72,13 @@ app.use(urlRoot, cookieSession({
 function signedIn(req) {
   return Boolean(req.session?.googleSub && req.session.expiresAt > Date.now());
 }
+app.use(urlRoot, (req, _res, next) => {
+  if (req.method === "GET" && signedIn(req) && !req.session.formToken &&
+      ["/", "/workspaces"].some(path => req.path === path || req.path.startsWith(path + "/"))) {
+    req.session.formToken = randomBytes(32).toString("hex");
+  }
+  next();
+});
 const requireSignIn = (req, res, next) => signedIn(req) ? next() : res.status(401).json({ error: "Sign in to open the ledger." });
 app.post(urlRoot + "/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 12 }),
   json({ limit: "16kb" }), async (req, res) => {
@@ -84,11 +91,12 @@ app.post(urlRoot + "/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 12 }),
       verifyIdToken: input => google.verifyIdToken(input),
     });
     if (result.status !== 200) return res.status(result.status).json({ error: result.error });
-    req.session = { googleSub: result.sub, email: result.email, name: result.name, expiresAt: Date.now() + ttl };
+    req.session = { googleSub: result.sub, email: result.email, name: result.name,
+      expiresAt: Date.now() + ttl, formToken: randomBytes(32).toString("hex") };
     return res.status(200).json({ signedIn: true });
   });
-app.post(urlRoot + "/logout", (req, res) => {
-  if (!sameOrigin(req)) return res.status(403).end();
+app.post(urlRoot + "/logout", requireSignIn, urlencoded({ extended: false, limit: "1kb" }), (req, res) => {
+  if (!validFormToken(req)) return res.status(403).send("Refresh LedgerKosh before signing out.");
   req.session = null;
   res.redirect(303, urlRoot + "/");
 });
@@ -98,7 +106,7 @@ app.get([urlRoot, urlRoot + "/"], async (req, res) => {
     const workspace = await workspaces.get(id, req.session.email);
     if (!workspace) return res.redirect(303, urlRoot + "/workspaces");
     const data = JSON.stringify({
-      id, version, name: workspace.name, names: workspace.participants,
+      id, version, name: workspace.name, names: workspace.participants, formToken: req.session.formToken,
       role: workspace.role, approvalRequired: workspace.approval_required,
     }).replaceAll("<", "\\u003c");
     return res.type("html").send(html.replace("__TRIO_PROFILE__", () => data));
@@ -115,7 +123,7 @@ app.get([urlRoot, urlRoot + "/"], async (req, res) => {
 app.use(urlRoot + "/workspaces", (req, res, next) => {
   if (!signedIn(req) && req.method === "GET") return res.redirect(303, urlRoot + "/");
   return requireSignIn(req, res, next);
-}, workspaces.router(urlRoot, sameOrigin, version));
+}, workspaces.router(urlRoot, version));
 app.use(urlRoot + "/api/ledger", requireSignIn, async (req, res, next) => {
   const id = typeof req.query.workspace === "string" ? req.query.workspace : "trio";
   const workspace = await workspaces.get(id, req.session.email);
