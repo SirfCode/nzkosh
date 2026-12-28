@@ -42,12 +42,16 @@ test("isolates workspaces, distinguishes viewers from participants, and preserve
     await workspaces.initialize();
     assert.equal((await workspaces.get("trio", shishir)).role, "admin");
     assert.equal((await workspaces.get("trio", shishir)).approval_required, true);
-    assert.equal(await workspaces.get("trio", platform), null);
+    assert.equal((await workspaces.get("trio", platform)).role, "admin");
     assert.equal((await post("", admin, { name: "Private", email: admin, participant: "Sameer" })).status, 403);
     assert.equal((await post("", platform, { name: "Private", email: admin, participant: "Sameer" })).status, 303);
     const { rows: [{ id }] } = await client.query('SELECT id FROM public."LK_workspaces" WHERE id <> $1', ["trio"]);
-    assert.equal(await workspaces.get(id, platform), null);
+    assert.equal((await workspaces.get(id, platform)).role, "admin");
     assert.equal(await workspaces.get(id, shishir), null);
+    const platformList = await fetch(root, { headers: { "x-test-email": platform } }).then(res => res.text());
+    assert.match(platformList, /Trio Expenses/);
+    assert.match(platformList, /Private/);
+    assert.equal((await fetch(root + "/" + id, { headers: { "x-test-email": platform } })).status, 200);
     assert.equal((await post("/" + id, admin, { action: "participant", name: "Brother" })).status, 303);
     const settings = await workspaces.get(id, admin);
     const brother = Object.keys(settings.participants).find(key => key !== "owner");
@@ -72,6 +76,11 @@ test("isolates workspaces, distinguishes viewers from participants, and preserve
     assert.equal((await createStore(pool).read()).entries.length, 0);
     await assert.rejects(ledger(viewer, "POST").saveEntry(entry, actor(viewer)), LedgerForbidden);
     await assert.rejects(ledger(shishir, "GET").read(actor(shishir)), LedgerForbidden);
+    const platformActor = actor(platform);
+    const platformEdit = { ...entry, revision: 1, requestId: randomUUID(),
+      details: { ...entry.details, note: "Updated by platform admin" } };
+    await ledger(platform, "POST", platformActor).saveEntry(platformEdit, platformActor);
+    assert.equal((await ledger(platform, "GET").read(platformActor)).entries[0].note, platformEdit.details.note);
 
     assert.equal((await post("/" + id, admin, { action: "member", email: editor, role: "editor" })).status, 303);
     assert.equal((await post("/" + id, admin, { action: "approval", required: "on" })).status, 303);

@@ -21,10 +21,10 @@ export function createWorkspaces(pool, profile, existingEmails) {
   async function get(id, email, client = pool) {
     if (!workspaceId.test(id)) return null;
     const { rows: [row] } = await client.query(`
-      SELECT w.*, m.role FROM ${settingsTable} w
-      JOIN ${memberTable} m ON m.workspace_id = w.id
-      WHERE w.id = $1 AND m.email = $2
-    `, [id, email]);
+      SELECT w.*, CASE WHEN $3 THEN 'admin' ELSE m.role END AS role FROM ${settingsTable} w
+      LEFT JOIN ${memberTable} m ON m.workspace_id = w.id AND m.email = $2
+      WHERE w.id = $1 AND ($3 OR m.email IS NOT NULL)
+    `, [id, email, email === SUPER_ADMIN]);
     return row ?? null;
   }
 
@@ -85,13 +85,15 @@ export function createWorkspaces(pool, profile, existingEmails) {
       <header><a href="${root}/workspaces">LedgerKosh</a> <small>v${escape(version)}</small></header>
       <main><h1>${escape(title)}</h1>${content}</main></html>`);
     routes.get("/", async (req, res) => {
+      const isPlatformAdmin = req.session.email === SUPER_ADMIN;
       const { rows } = await pool.query(`
-        SELECT w.id, w.name, m.role FROM ${settingsTable} w JOIN ${memberTable} m ON m.workspace_id = w.id
-        WHERE m.email = $1 ORDER BY w.name, w.id
-      `, [req.session.email]);
+        SELECT w.id, w.name, CASE WHEN $2 THEN 'admin' ELSE m.role END AS role FROM ${settingsTable} w
+        LEFT JOIN ${memberTable} m ON m.workspace_id = w.id AND m.email = $1
+        WHERE $2 OR m.email IS NOT NULL ORDER BY w.name, w.id
+      `, [req.session.email, isPlatformAdmin]);
       const links = rows.map(row => `<li><a href="${root}/?workspace=${row.id}">${escape(row.name)}</a> · ${row.role}
         ${row.role === "admin" ? `· <a href="${root}/workspaces/${row.id}">Settings</a>` : ""}</li>`).join("");
-      const create = req.session.email === SUPER_ADMIN ? `<h2>Create workspace</h2><form method="post">
+      const create = isPlatformAdmin ? `<h2>Create workspace</h2><form method="post" action="${root}/workspaces">
         <label>Workspace name <input name="name" required maxlength="80"></label>
         <label>Admin Gmail address <input name="email" type="email" required></label>
         <label>First participant name <input name="participant" required maxlength="80"></label>

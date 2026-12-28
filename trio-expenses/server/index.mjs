@@ -112,7 +112,10 @@ app.get([urlRoot, urlRoot + "/"], async (req, res) => {
   });
   return res.type("html").send(googleLoginPage({ urlRoot, clientId: googleSettings.clientId, nonce: challenge.nonce, version }));
 });
-app.use(urlRoot + "/workspaces", requireSignIn, workspaces.router(urlRoot, sameOrigin, version));
+app.use(urlRoot + "/workspaces", (req, res, next) => {
+  if (!signedIn(req) && req.method === "GET") return res.redirect(303, urlRoot + "/");
+  return requireSignIn(req, res, next);
+}, workspaces.router(urlRoot, sameOrigin, version));
 app.use(urlRoot + "/api/ledger", requireSignIn, async (req, res, next) => {
   const id = typeof req.query.workspace === "string" ? req.query.workspace : "trio";
   const workspace = await workspaces.get(id, req.session.email);
