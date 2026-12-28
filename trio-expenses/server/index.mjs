@@ -7,7 +7,7 @@ import { rateLimit } from "express-rate-limit";
 import pg from "pg";
 import { OAuth2Client } from "google-auth-library";
 import { createStore, transact } from "./store.mjs";
-import { useTrioSchema } from "./trio-schema.mjs";
+import { moveTrioTables, useTrioSchema } from "./trio-schema.mjs";
 import { apiError, importRouter, ledgerRouter } from "./api.mjs";
 import { googleLoginPage, newGoogleChallenge, readGoogleSettings, verifyGoogleSignIn } from "./google-sign-in.mjs";
 import { createWorkspaces, validFormToken } from "./workspaces.mjs";
@@ -157,6 +157,6 @@ app.use(urlRoot, (req, res, next) => signedIn(req) ? next() : res.status(401).en
   express.static(fileURLToPath(build), { index: false }));
 app.use(apiError);
 
-await store.initialize();
+await moveTrioTables(pool);
 await workspaces.initialize();
 app.listen(Number(process.env.PORT || 10000), "0.0.0.0", () => console.log("LedgerKosh is ready."));

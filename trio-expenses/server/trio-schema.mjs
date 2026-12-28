@@ -1,4 +1,4 @@
-import { transact } from "./store.mjs";
+import { schema as ledgerSchemaSql, transact } from "./store.mjs";
 
 const tables = [
   "TE_expense_sets",
@@ -30,6 +30,17 @@ export async function moveTrioTables(pool) {
   await transact(pool, async conn => {
     const before = await ledgerTables(conn);
     if (before.length === tables.length && before.every(row => row.schema_name === "lk_trio")) return;
+    if (before.length === 0) {
+      const { rows: [row] } = await conn.query(`
+        SELECT to_regclass('public."LK_workspaces"') IS NOT NULL AS existing_install
+      `);
+      if (!row.existing_install) {
+        await conn.query("CREATE SCHEMA IF NOT EXISTS lk_trio");
+        await conn.query("SET LOCAL search_path TO lk_trio, pg_catalog");
+        await conn.query(ledgerSchemaSql);
+        return;
+      }
+    }
     if (before.length !== tables.length || before.some(row => row.schema_name !== "public")) {
       throw new Error("Trio migration stopped because the source and destination tables are incomplete or overlap.");
     }
