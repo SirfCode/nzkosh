@@ -34,6 +34,15 @@ export function summarizeSet(entries: SetEntry[], setId: string) {
   return summarize(entries.filter(entry => entry.setId === setId));
 }
 
+export function ledgerParticipants(entries: SetEntry[], active: readonly string[], workspace: readonly string[]) {
+  const included = new Set(active);
+  for (const entry of entries) {
+    included.add(entry.payer);
+    for (const person of entry.beneficiaries) included.add(person);
+  }
+  return workspace.filter(person => included.has(person));
+}
+
 export function planCombined(entries: SetEntry[], sets: ExpenseSet[], participants: readonly string[] = people): CombinedPlan {
   const bySet = new Map<string, SetEntry[]>();
   for (const entry of entries) {
@@ -45,8 +54,9 @@ export function planCombined(entries: SetEntry[], sets: ExpenseSet[], participan
   const total = zeros(participants);
   const allocations: Allocation[] = [];
   for (const set of sets) {
-    const setParticipants = set.participants.length ? set.participants : [...participants];
-    const { balances } = summarize(bySet.get(set.id) ?? [], setParticipants);
+    const setEntries = bySet.get(set.id) ?? [];
+    const setParticipants = ledgerParticipants(setEntries, set.participants, participants);
+    const { balances } = summarize(setEntries, setParticipants);
     for (const person of setParticipants) total[person] += balances[person];
     allocations.push(...settlements(balances).map(payment => ({ ...payment, setId: set.id })));
   }

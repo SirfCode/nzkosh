@@ -1,7 +1,7 @@
 import { Router, json } from "express";
 import { z } from "zod";
 import { categories, currencies, people, toPaise, validDate } from "../src/ledger.ts";
-import { JAPAN_SET, normalizeSetName } from "../src/expense-sets.ts";
+import { JAPAN_SET, ledgerParticipants, normalizeSetName } from "../src/expense-sets.ts";
 import { LedgerConflict, LedgerForbidden } from "./store.mjs";
 
 const person = z.enum(people);
@@ -97,7 +97,14 @@ export function ledgerRouter(store, sameOrigin) {
     }
     const { id, date, revision, setId, requestId, ...details } = transaction.parse(req.body);
     const workspace = await storeFor(req).read(actor);
-    const participants = workspace.sets.find(item => item.id === (setId ?? JAPAN_SET.id))?.participants ?? [];
+    const previous = revision ? workspace.entries.find(entry => entry.id === id) : undefined;
+    const scope = setId ?? previous?.setId ?? JAPAN_SET.id;
+    const active = workspace.sets.find(item => item.id === scope);
+    if (!active) return res.status(400).json({ error: "Choose an existing expense set." });
+    const eligibleHistory = details.kind === "settlement"
+      ? workspace.entries.filter(entry => entry.setId === scope)
+      : previous?.setId === scope ? [previous] : [];
+    const participants = ledgerParticipants(eligibleHistory, active.participants, actor.participants ?? people);
     if (![details.payer, ...details.beneficiaries].every(person => participants.includes(person))) {
       return res.status(400).json({ error: "Choose participants configured for this expense set." });
     }

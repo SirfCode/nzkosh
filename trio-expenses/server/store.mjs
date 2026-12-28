@@ -175,19 +175,6 @@ export function createStore(pool, defaultSet = JAPAN_SET) {
     updateSet: ({ id, name, nameKey, participants }) => transact(pool, async conn => {
       const { rowCount: duplicateName } = await conn.query('SELECT 1 FROM "TE_expense_sets" WHERE name_key = $1 AND id <> $2', [nameKey, id]);
       if (duplicateName) throw new LedgerConflict("A set with that name already exists.");
-      const { rows: entries } = await conn.query(`SELECT details FROM "TE_ledger" WHERE coalesce(set_id, 'japan-trip') = $1`, [id]);
-      const { rows: allocations } = await conn.query(`SELECT a AS details FROM "TE_combined_settlements" c,
-        jsonb_array_elements(coalesce(c.details->'allocations', '[]'::jsonb)) a WHERE a->>'setId' = $1`, [id]);
-      const { rows: requests } = await conn.query(`SELECT coalesce(after_data, before_data) AS details FROM "TE_transaction_requests"
-        WHERE decision IS NULL AND coalesce(after_data->>'setId', before_data->>'setId') = $1`, [id]);
-      const used = new Set([
-        ...entries.flatMap(row => [row.details.payer, ...(row.details.beneficiaries ?? [])]),
-        ...allocations.flatMap(row => [row.details.from, row.details.to]),
-        ...requests.flatMap(row => [row.details.payer, ...(row.details.beneficiaries ?? [])]),
-      ]);
-      if ([...used].some(person => !participants.includes(person))) {
-        throw new LedgerConflict("A participant used by this set’s transactions cannot be removed.");
-      }
       const { rows: [updated] } = await conn.query(
         'UPDATE "TE_expense_sets" SET name = $2, name_key = $3, participants = $4::jsonb WHERE id = $1 RETURNING id, name, participants',
         [id, name, nameKey, JSON.stringify(participants)],
