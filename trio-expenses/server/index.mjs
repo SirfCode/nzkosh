@@ -12,7 +12,7 @@ import { googleLoginPage, newGoogleChallenge, readGoogleSettings, verifyGoogleSi
 import { createWorkspaces, validFormToken } from "./workspaces.mjs";
 import { participantOrder } from "../src/ledger.ts";
 
-const urlRoot = "/trio-expenses";
+const urlRoot = "/ledgerkosh";
 const ttl = 12 * 60 * 60 * 1000;
 const app = express();
 app.disable("x-powered-by");
@@ -50,6 +50,10 @@ app.get("/healthz", async (_req, res) => {
   res.set("Cache-Control", "no-store").json({ status: "ok", version });
 });
 app.get("/", (_req, res) => res.redirect(302, urlRoot + "/"));
+app.get(/^\/trio-expenses(?:\/|$)/, (req, res) => {
+  const suffix = req.originalUrl.slice("/trio-expenses".length);
+  res.redirect(308, urlRoot + (suffix.startsWith("/") ? suffix : "/" + suffix));
+});
 app.use(urlRoot, (_req, res, next) => {
   res.set({
     "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
@@ -118,7 +122,9 @@ app.get([urlRoot, urlRoot + "/"], async (req, res) => {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data:",
   });
-  return res.type("html").send(googleLoginPage({ urlRoot, clientId: googleSettings.clientId, nonce: challenge.nonce, version }));
+  return res.type("html").send(googleLoginPage({
+    urlRoot, clientId: googleSettings.clientId, nonce: challenge.nonce, version, workspace: req.query.workspace,
+  }));
 });
 app.use(urlRoot + "/workspaces", (req, res, next) => {
   if (!signedIn(req) && req.method === "GET") return res.redirect(303, urlRoot + "/");

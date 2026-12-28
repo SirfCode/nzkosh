@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasGoogleSession, newGoogleChallenge, readGoogleSettings, verifyGoogleSignIn } from "../server/google-sign-in.mjs";
+import { googleLoginPage, hasGoogleSession, newGoogleChallenge, readGoogleSettings, verifyGoogleSignIn } from "../server/google-sign-in.mjs";
 
 const clientId = "1234567890-testweb.apps.googleusercontent.com";
 const approved = ["ownerfixture@gmail.com", "membertwofixture@gmail.com", "memberthreefixture@gmail.com"];
@@ -10,6 +10,15 @@ const settings = readGoogleSettings({
 });
 const now = 1_790_000_000_000;
 const challenge = newGoogleChallenge(now);
+
+test("keeps a valid workspace when signing in through the canonical route", () => {
+  const options = { urlRoot: "/ledgerkosh", clientId, nonce: challenge.nonce };
+  const workspace = "a".repeat(32);
+  assert.ok(googleLoginPage({ ...options, workspace }).includes(
+    'data-home-url="/ledgerkosh/?workspace=' + workspace + '"',
+  ));
+  assert.ok(googleLoginPage({ ...options, workspace: '" unsafe="' }).includes('data-home-url="/ledgerkosh/"'));
+});
 
 function signIn(overrides, options = {}) {
   return verifyGoogleSignIn({

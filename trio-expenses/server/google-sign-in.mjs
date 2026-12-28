@@ -50,7 +50,9 @@ export function hasGoogleSession(session, allowedEmails, now = Date.now()) {
   return Boolean(session?.googleSub && allowedEmails.has(session.email) && session.expiresAt > now);
 }
 
-export function googleLoginPage({ urlRoot, clientId, nonce, version = "" }) {
+export function googleLoginPage({ urlRoot, clientId, nonce, version = "", workspace }) {
+  const homeUrl = urlRoot + "/" + (typeof workspace === "string" && /^(?:trio|[a-f0-9]{32})$/.test(workspace)
+    ? "?workspace=" + workspace : "");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -71,7 +73,7 @@ export function googleLoginPage({ urlRoot, clientId, nonce, version = "" }) {
     <h1>LedgerKosh</h1>
     <small>v${version}</small>
     <p>Sign in with an approved Gmail account.</p>
-    <div id="google-button" data-client-id="${clientId}" data-nonce="${nonce}" data-login-url="${urlRoot}/login" data-home-url="${urlRoot}/"></div>
+    <div id="google-button" data-client-id="${clientId}" data-nonce="${nonce}" data-login-url="${urlRoot}/login" data-home-url="${homeUrl}"></div>
     <p class="error" id="login-status" role="status"></p>
   </main>
 </body>
