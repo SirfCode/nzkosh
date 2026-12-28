@@ -1,7 +1,11 @@
 export const people = ["owner", "member2", "member3"] as const;
 export const categories = ["Transport", "Accommodation", "Food & drink", "Activities", "Shopping", "Other"] as const;
 export const currencies = ["INR", "JPY", "NZD", "SEK", "USD", "AUD", "EUR", "GBP", "SGD", "HKD", "CAD", "AED", "CHF", "CNY", "KRW", "THB"] as const;
-export type Person = typeof people[number];
+export type Person = string;
+export function participantOrder(names: Record<Person, string>): Person[] {
+  return [...people.filter(person => Object.hasOwn(names, person)),
+    ...Object.keys(names).filter(person => person.startsWith("p_")).sort()];
+}
 export type Category = typeof categories[number] | "Settlement";
 export type Currency = typeof currencies[number];
 export type Balances = Record<Person, number>;
@@ -51,13 +55,13 @@ export function validDate(value: string) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-export function zeros(): Balances {
-  return { owner: 0, member2: 0, member3: 0 };
+export function zeros(participants: readonly Person[] = people): Balances {
+  return Object.fromEntries(participants.map(person => [person, 0]));
 }
 
-export function splitShares(paise: number, beneficiaries: Person[]): Balances {
-  const shares = zeros();
-  const ordered = people.filter(person => beneficiaries.includes(person));
+export function splitShares(paise: number, beneficiaries: Person[], participants: readonly Person[] = people): Balances {
+  const shares = zeros(participants);
+  const ordered = participants.filter(person => beneficiaries.includes(person));
   const base = Math.floor(paise / ordered.length);
   const rest = paise % ordered.length;
   ordered.forEach((person, index) => {
@@ -66,10 +70,10 @@ export function splitShares(paise: number, beneficiaries: Person[]): Balances {
   return shares;
 }
 
-export function summarize<T extends Entry>(entries: T[]) {
-  const paid = zeros();
-  const shares = zeros();
-  const balances = zeros();
+export function summarize<T extends Entry>(entries: T[], participants: readonly Person[] = people) {
+  const paid = zeros(participants);
+  const shares = zeros(participants);
+  const balances = zeros(participants);
   let total = 0;
   let expenses = 0;
   const ordered = [...entries].sort((a, b) =>
@@ -83,8 +87,8 @@ export function summarize<T extends Entry>(entries: T[]) {
       expenses += 1;
       total += entry.paise;
       paid[entry.payer] += entry.paise;
-      const entryShares = splitShares(entry.paise, entry.beneficiaries);
-      for (const person of people) {
+      const entryShares = splitShares(entry.paise, entry.beneficiaries, participants);
+      for (const person of participants) {
         shares[person] += entryShares[person];
         balances[person] -= entryShares[person];
       }
@@ -94,9 +98,10 @@ export function summarize<T extends Entry>(entries: T[]) {
 }
 
 export function settlements(balances: Balances): Transfer[] {
-  const creditors = people.filter(p => balances[p] > 0)
+  const participants = Object.keys(balances);
+  const creditors = participants.filter(p => balances[p] > 0)
     .map(p => ({ person: p, left: balances[p] })).sort((a, b) => b.left - a.left);
-  const debtors = people.filter(p => balances[p] < 0)
+  const debtors = participants.filter(p => balances[p] < 0)
     .map(p => ({ person: p, left: -balances[p] })).sort((a, b) => b.left - a.left);
   const transfers: Transfer[] = [];
   let d = 0;

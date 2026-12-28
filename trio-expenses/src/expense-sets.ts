@@ -11,6 +11,7 @@ export type RequestDecision = "approved" | "declined" | "withdrawn";
 type RequestMetadata = {
   id: string; targetId: string; submittedAt: number; submittedBy: string; mine: boolean;
   decision: RequestDecision | null; decidedAt: number | null; decidedBy: string | null;
+  postedDirectly?: boolean;
 };
 export type TransactionRequest = RequestMetadata & (
   | { action: "create"; before: null; after: SetEntry; baseRevision: null }
@@ -18,7 +19,8 @@ export type TransactionRequest = RequestMetadata & (
   | { action: "delete"; before: SetEntry; after: null; baseRevision: number }
   | { action: "combined"; before: null; after: CombinedRun; baseRevision: number }
 );
-export type Workspace = { sets: ExpenseSet[]; entries: SetEntry[]; runs: CombinedRun[]; requests: TransactionRequest[]; revision: number };
+export type Workspace = { sets: ExpenseSet[]; entries: SetEntry[]; runs: CombinedRun[]; requests: TransactionRequest[]; revision: number;
+  role?: "admin" | "editor" | "viewer"; approvalRequired?: boolean; names?: Record<string, string> };
 
 export function normalizeSetName(name: string) {
   return name.trim().normalize("NFKC").replace(/\s+/g, " ").toLowerCase();
@@ -32,7 +34,7 @@ export function summarizeSet(entries: SetEntry[], setId: string) {
   return summarize(entries.filter(entry => entry.setId === setId));
 }
 
-export function planCombined(entries: SetEntry[], sets: ExpenseSet[]): CombinedPlan {
+export function planCombined(entries: SetEntry[], sets: ExpenseSet[], participants: readonly string[] = people): CombinedPlan {
   const bySet = new Map<string, SetEntry[]>();
   for (const entry of entries) {
     const bucket = bySet.get(entry.setId);
@@ -40,11 +42,11 @@ export function planCombined(entries: SetEntry[], sets: ExpenseSet[]): CombinedP
     else bySet.set(entry.setId, [entry]);
   }
 
-  const total = zeros();
+  const total = zeros(participants);
   const allocations: Allocation[] = [];
   for (const set of sets) {
-    const { balances } = summarize(bySet.get(set.id) ?? []);
-    for (const person of people) total[person] += balances[person];
+    const { balances } = summarize(bySet.get(set.id) ?? [], participants);
+    for (const person of participants) total[person] += balances[person];
     allocations.push(...settlements(balances).map(payment => ({ ...payment, setId: set.id })));
   }
   return { payments: settlements(total), allocations };

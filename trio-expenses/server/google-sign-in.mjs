@@ -28,7 +28,7 @@ function matchesNonce(expected, presented) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-export async function verifyGoogleSignIn({ credential, challenge, settings, verifyIdToken, now = Date.now() }) {
+export async function verifyGoogleSignIn({ credential, challenge, settings, verifyIdToken, now = Date.now(), allowEmail = email => settings.allowedEmails.has(email) }) {
   if (!challenge || !(challenge.expiresAt > now) || typeof credential !== "string" || !credential || credential.length > 12000) {
     return invalidLogin;
   }
@@ -41,7 +41,7 @@ export async function verifyGoogleSignIn({ credential, challenge, settings, veri
   }
   if (!claims?.sub || !matchesNonce(challenge.nonce, claims.nonce)) return invalidLogin;
   const email = normalize(claims.email);
-  if (claims.email_verified !== true || !gmailPattern.test(email) || !settings.allowedEmails.has(email)) return deniedLogin;
+  if (claims.email_verified !== true || !gmailPattern.test(email) || !await allowEmail(email)) return deniedLogin;
   const name = typeof claims.name === "string" ? claims.name.trim().slice(0, 120) : "";
   return { status: 200, email, sub: claims.sub, ...(name && { name }) };
 }
@@ -50,7 +50,7 @@ export function hasGoogleSession(session, allowedEmails, now = Date.now()) {
   return Boolean(session?.googleSub && allowedEmails.has(session.email) && session.expiresAt > now);
 }
 
-export function googleLoginPage({ urlRoot, clientId, nonce }) {
+export function googleLoginPage({ urlRoot, clientId, nonce, version = "" }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -69,6 +69,7 @@ export function googleLoginPage({ urlRoot, clientId, nonce }) {
 <body>
   <main>
     <h1>LedgerKosh</h1>
+    <small>v${version}</small>
     <p>Sign in with an approved Gmail account.</p>
     <div id="google-button" data-client-id="${clientId}" data-nonce="${nonce}" data-login-url="${urlRoot}/login" data-home-url="${urlRoot}/"></div>
     <p class="error" id="login-status" role="status"></p>

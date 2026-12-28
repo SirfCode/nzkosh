@@ -11,8 +11,8 @@ const setId = z.union([z.literal(JAPAN_SET.id), z.string().uuid()]);
 const fields = z.object({
   kind: z.enum(["expense", "settlement"]),
   description: z.string().trim().min(1).max(120),
-  payer: person,
-  beneficiaries: z.array(person).min(1).max(3),
+  payer: z.string(),
+  beneficiaries: z.array(z.string()).min(1).max(50),
   category: z.enum([...categories, "Settlement"]),
   amount: z.string().trim().max(16),
   currency: z.enum(currencies),
@@ -39,7 +39,7 @@ const sourceData = z.object({
   })),
   entries: z.array(z.object({
     id: z.string().uuid(), date, created: safeInt, revision: z.number().int().positive().max(2147483647),
-    set_id: z.string().uuid().nullable(), details: fields.extend({ paise: safeInt.positive() }),
+    set_id: z.string().uuid().nullable(), details: fields.extend({ payer: person, beneficiaries: z.array(person).min(1).max(3), paise: safeInt.positive() }),
   })),
   runs: z.array(z.object({
     id: z.string().uuid(), date, created: safeInt,
@@ -53,12 +53,13 @@ function respond(res, outcome) {
 }
 
 function ledgerActor(req) {
-  return { subject: req.session.googleSub, name: req.session.name || req.session.email };
+  return req.ledgerActor ?? { subject: req.session.googleSub, name: req.session.name || req.session.email };
 }
 
 export function ledgerRouter(store, sameOrigin) {
   const router = Router();
-  router.get("/", async (req, res) => res.json(await store.read(ledgerActor(req))));
+  const storeFor = req => req.ledgerStore ?? store;
+  router.get("/", async (req, res) => res.json(await storeFor(req).read(ledgerActor(req))));
   router.use((req, res, next) => {
     if (!sameOrigin(req)) return res.status(403).json({ error: "Open LedgerKosh to update the ledger." });
     next();
@@ -67,22 +68,26 @@ export function ledgerRouter(store, sameOrigin) {
     const actor = ledgerActor(req);
     if (req.body?.action === "decide") {
       const parsed = z.object({ id: uuid, decision: z.enum(["approved", "declined", "withdrawn"]) }).parse(req.body);
-      return respond(res, await store.decide(parsed, actor));
+      return respond(res, await storeFor(req).decide(parsed, actor));
     }
     if (req.body?.action === "createSet") {
       const { id, name } = z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(80) }).parse(req.body);
       const nameKey = normalizeSetName(name);
-      if (!nameKey || [normalizeSetName(JAPAN_SET.name), "all sets"].includes(nameKey)) {
+      if (!nameKey || [normalizeSetName(JAPAN_SET.name), "general", "all sets"].includes(nameKey)) {
         return res.status(400).json({ error: "Choose a different set name." });
       }
-      return respond(res, await store.createSet({ id, name, nameKey }));
+      return respond(res, await storeFor(req).createSet({ id, name, nameKey }));
     }
     if (req.body?.action === "recordCombined") {
       const parsed = z.object({ id: z.string().uuid(), revision: safeInt }).parse(req.body);
-      return respond(res, await store.recordCombined(parsed, actor));
+      return respond(res, await storeFor(req).recordCombined(parsed, actor));
     }
     const { id, date, revision, setId, requestId, ...details } = transaction.parse(req.body);
-    details.beneficiaries = people.filter(person => details.beneficiaries.includes(person));
+    const participants = actor.participants ?? people;
+    if (![details.payer, ...details.beneficiaries].every(person => participants.includes(person))) {
+      return res.status(400).json({ error: "Choose participants from this workspace." });
+    }
+    details.beneficiaries = participants.filter(person => details.beneficiaries.includes(person));
     const settlement = details.kind === "settlement";
     if (settlement && (details.beneficiaries.length !== 1 || details.beneficiaries[0] === details.payer)) {
       return res.status(400).json({ error: "Choose a recipient other than the payer." });
@@ -91,9 +96,9 @@ export function ledgerRouter(store, sameOrigin) {
     if (details.currency === "INR") details.rate = "1";
     const paise = toPaise(details.amount, details.rate);
     if (paise === null) return res.status(400).json({ error: "Enter a valid amount and exchange rate." });
-    return respond(res, await store.saveEntry({ id, date, revision, requestId, setId, details: { ...details, paise } }, actor));
+    return respond(res, await storeFor(req).saveEntry({ id, date, revision, requestId, setId, details: { ...details, paise } }, actor));
   });
-  router.delete("/", async (req, res) => respond(res, await store.removeEntry(
+  router.delete("/", async (req, res) => respond(res, await storeFor(req).removeEntry(
     z.object({ id: uuid, revision: entryRevision, requestId: uuid }).parse(req.body), ledgerActor(req),
   )));
   return router;

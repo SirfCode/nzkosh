@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { allocatedEntries, JAPAN_SET, planCombined } from "../src/expense-sets.ts";
 
-const schema = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
+export const schema = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
 const snapshot = `
   SELECT
     (SELECT coalesce(jsonb_agg(to_jsonb(s) - 'name_key' ORDER BY name_key, id), '[]') FROM "TE_expense_sets" s) AS sets,
@@ -17,11 +17,12 @@ const snapshot = `
 export class LedgerConflict extends Error {}
 export class LedgerForbidden extends Error {}
 
-async function transact(pool, fn) {
+export async function transact(pool, fn) {
   const conn = await pool.connect();
   try {
     await conn.query("BEGIN");
     await conn.query("SELECT pg_advisory_xact_lock($1, $2)", [81290417, 12026]);
+    if (pool.scope) await pool.scope(conn);
     const result = await fn(conn);
     await conn.query("COMMIT");
     return result;
@@ -51,18 +52,20 @@ function asRequest(row, actor) {
     submittedAt: Number(row.submitted_at), submittedBy: row.submitted_by,
     decision: row.decision, decidedAt: row.decided_at === null ? null : Number(row.decided_at),
     decidedBy: row.decided_by, mine: row.submitted_subject === actor?.subject,
+    ...(row.decided_subject === "system:direct-post" && { postedDirectly: true }),
     baseRevision: row.base_revision === null ? null : Number(row.base_revision),
   };
 }
 
-function toWorkspace(row, actor) {
+function toWorkspace(row, actor, defaultSet = JAPAN_SET) {
   const runs = row.runs.map(({ id, date, created, details }) => ({ ...details, id, date, created: Number(created) }));
   return {
-    sets: [JAPAN_SET, ...row.sets],
+    sets: [defaultSet, ...row.sets],
     entries: [...row.entries.map(asEntry), ...runs.flatMap(allocatedEntries)],
     runs,
     requests: row.requests.map(request => asRequest(request, actor)),
     revision: Number(row.revision),
+    ...(actor?.role && { role: actor.role, approvalRequired: actor.approvalRequired, names: actor.names }),
   };
 }
 
@@ -100,6 +103,14 @@ async function submit(conn, actor, { id, targetId, action, baseRevision = null, 
   `, [id, targetId, action, baseRevision, before && JSON.stringify(before), after && JSON.stringify(after),
     created, actor.name, actor.subject]);
   if (!rowCount) throw new LedgerConflict("There is already a request awaiting approval for this transaction.");
+  if (actor.approvalRequired === false) {
+    await applyRequest(conn, await findRequest(conn, id));
+    await conn.query(`
+      UPDATE "TE_transaction_requests"
+      SET decision = 'approved', decided_at = $2, decided_by = 'Posted without approval', decided_subject = 'system:direct-post'
+      WHERE id = $1
+    `, [id, created]);
+  }
   return { status: 201, value: { id } };
 }
 
@@ -134,10 +145,10 @@ async function applyRequest(conn, request) {
   await bump(conn);
 }
 
-export function createStore(pool) {
+export function createStore(pool, defaultSet = JAPAN_SET) {
   return {
     initialize: () => transact(pool, client => client.query(schema)),
-    read: async actor => toWorkspace(await sameSnapshot(pool), actor),
+    read: actor => transact(pool, async conn => toWorkspace(await sameSnapshot(conn), actor, defaultSet)),
     createSet: ({ id, name, nameKey }) => transact(pool, async conn => {
       const { rows: [created] } = await conn.query(
         'INSERT INTO "TE_expense_sets" (id, name, name_key) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id, name',
@@ -197,13 +208,13 @@ export function createStore(pool) {
         if (Number(prior.base_revision) !== revision) throw stale();
         return retryRequest(prior, actor, "combined", id);
       }
-      const workspace = toWorkspace(await sameSnapshot(conn), actor);
+      const workspace = toWorkspace(await sameSnapshot(conn), actor, defaultSet);
       if (workspace.revision !== revision) throw stale();
       if (workspace.runs.some(run => run.id === id)) throw editConflict();
       if (workspace.requests.some(request => request.action === "combined" && !request.decision)) {
         throw new LedgerConflict("There is already a combined settlement awaiting approval.");
       }
-      const plan = planCombined(workspace.entries, workspace.sets);
+      const plan = planCombined(workspace.entries, workspace.sets, actor.participants);
       if (!plan.allocations.length) throw new LedgerConflict("There are no open balances to settle.");
       const created = Date.now();
       const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Pacific/Auckland" }).format(new Date(created));

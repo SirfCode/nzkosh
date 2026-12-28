@@ -1,0 +1,175 @@
+import { randomUUID } from "node:crypto";
+import { Router, urlencoded } from "express";
+import { z } from "zod";
+import { createStore, LedgerConflict, LedgerForbidden, schema, transact } from "./store.mjs";
+import { JAPAN_SET } from "../src/expense-sets.ts";
+import { participantOrder } from "../src/ledger.ts";
+
+const SUPER_ADMIN = "glidekosh@gmail.com";
+const TRIO_ADMIN = "sirfshishir@gmail.com";
+const TRIO = "trio";
+const emailField = z.string().trim().toLowerCase().email().max(254).regex(/^[a-z0-9](?:[a-z0-9.]*[a-z0-9])?@gmail\.com$/);
+const label = z.string().trim().min(1).max(80);
+const settingsTable = 'public."LK_workspaces"';
+const memberTable = 'public."LK_members"';
+const workspaceId = /^(?:trio|[a-f0-9]{32})$/;
+const writable = role => role === "admin" || role === "editor";
+const escape = value => String(value).replace(/[&<>"']/g, char =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+export function createWorkspaces(pool, profile, existingEmails) {
+  async function get(id, email, client = pool) {
+    if (!workspaceId.test(id)) return null;
+    const { rows: [row] } = await client.query(`
+      SELECT w.*, m.role FROM ${settingsTable} w
+      JOIN ${memberTable} m ON m.workspace_id = w.id
+      WHERE w.id = $1 AND m.email = $2
+    `, [id, email]);
+    return row ?? null;
+  }
+
+  async function access(email) {
+    if (email === SUPER_ADMIN) return true;
+    const { rowCount } = await pool.query(`SELECT 1 FROM ${memberTable} WHERE email = $1 LIMIT 1`, [email]);
+    return Boolean(rowCount);
+  }
+
+  async function initialize() {
+    await transact(pool, async conn => {
+      await conn.query(`
+        CREATE TABLE IF NOT EXISTS ${settingsTable} (
+          id text PRIMARY KEY, name text NOT NULL, approval_required boolean NOT NULL DEFAULT false,
+          participants jsonb NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ${memberTable} (
+          workspace_id text REFERENCES ${settingsTable}(id), email text NOT NULL,
+          role text NOT NULL CHECK (role IN ('admin', 'editor', 'viewer')), PRIMARY KEY (workspace_id, email)
+        );
+      `);
+      const inserted = await conn.query(`
+        INSERT INTO ${settingsTable} (id, name, approval_required, participants)
+        VALUES ('trio', 'Trio Expenses', true, $1::jsonb) ON CONFLICT DO NOTHING
+      `, [JSON.stringify(profile)]);
+      if (!inserted.rowCount) return;
+      for (const email of new Set([...existingEmails, TRIO_ADMIN])) {
+        await conn.query(`INSERT INTO ${memberTable} VALUES ('trio', $1, $2)`,
+          [email, email === TRIO_ADMIN ? "admin" : "editor"]);
+      }
+    });
+  }
+
+  function scopedStore(id, email, method, actor) {
+    return createStore({
+      connect: () => pool.connect(),
+      async scope(conn) {
+        const current = await get(id, email, conn);
+        if (!current || (method !== "GET" && !writable(current.role))) {
+          throw new LedgerForbidden("You don’t have permission to perform this action.");
+        }
+        actor.approvalRequired = current.approval_required;
+        actor.participants = participantOrder(current.participants);
+        actor.role = current.role;
+        actor.names = current.participants;
+        if (id !== TRIO) await conn.query(`SET LOCAL search_path TO "lk_${id}", pg_catalog`);
+      },
+    }, id === TRIO ? JAPAN_SET : { id: JAPAN_SET.id, name: "General" });
+  }
+
+  function router(root, sameOrigin, version) {
+    const routes = Router();
+    const page = (res, title, content) => res.type("html").send(`<!doctype html><html lang="en">
+      <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>${escape(title)} · LedgerKosh</title>
+      <style>body{font:16px system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem;color:#172034}
+      label{display:block;margin:.6rem 0}input,select,button{font:inherit;padding:.4rem}form{margin:1rem 0}li{margin:.4rem 0}</style>
+      <header><a href="${root}/workspaces">LedgerKosh</a> <small>v${escape(version)}</small></header>
+      <main><h1>${escape(title)}</h1>${content}</main></html>`);
+    routes.get("/", async (req, res) => {
+      const { rows } = await pool.query(`
+        SELECT w.id, w.name, m.role FROM ${settingsTable} w JOIN ${memberTable} m ON m.workspace_id = w.id
+        WHERE m.email = $1 ORDER BY w.name, w.id
+      `, [req.session.email]);
+      const links = rows.map(row => `<li><a href="${root}/?workspace=${row.id}">${escape(row.name)}</a> · ${row.role}
+        ${row.role === "admin" ? `· <a href="${root}/workspaces/${row.id}">Settings</a>` : ""}</li>`).join("");
+      const create = req.session.email === SUPER_ADMIN ? `<h2>Create workspace</h2><form method="post">
+        <label>Workspace name <input name="name" required maxlength="80"></label>
+        <label>Admin Gmail address <input name="email" type="email" required></label>
+        <label>First participant name <input name="participant" required maxlength="80"></label>
+        <button>Create workspace</button></form>` : "";
+      page(res, "Workspaces", (links ? `<ul>${links}</ul>` : "<p>You don’t have any workspace memberships.</p>")
+        + create + `<form method="post" action="${root}/logout"><button>Sign out</button></form>`);
+    });
+    routes.use((req, res, next) => {
+      if (req.method === "POST" && !sameOrigin(req)) return res.sendStatus(403);
+      next();
+    }, urlencoded({ extended: false, limit: "8kb" }));
+    routes.post("/", async (req, res) => {
+      if (req.session.email !== SUPER_ADMIN) throw new LedgerForbidden("Only the platform admin can create workspaces.");
+      const { name, email, participant } = z.object({ name: label, email: emailField, participant: label }).parse(req.body);
+      const id = randomUUID().replaceAll("-", "");
+      await transact(pool, async conn => {
+        await conn.query(`INSERT INTO ${settingsTable} (id, name, participants) VALUES ($1, $2, $3::jsonb)`,
+          [id, name, JSON.stringify({ owner: participant })]);
+        await conn.query(`INSERT INTO ${memberTable} VALUES ($1, $2, 'admin')`, [id, email]);
+        await conn.query(`CREATE SCHEMA "lk_${id}"; SET LOCAL search_path TO "lk_${id}", pg_catalog;`);
+        await conn.query(schema);
+      });
+      res.redirect(303, root + "/workspaces");
+    });
+    routes.get("/:id", async (req, res) => {
+      const row = await get(req.params.id, req.session.email);
+      if (row?.role !== "admin") return res.sendStatus(403);
+      const { rows } = await pool.query(`SELECT email, role FROM ${memberTable} WHERE workspace_id = $1 ORDER BY email`, [row.id]);
+      const accounts = rows.map(member => `<li>${escape(member.email)} · ${member.role}</li>`).join("");
+      const participants = Object.values(row.participants).map(name => `<li>${escape(name)}</li>`).join("");
+      page(res, row.name + " settings", `
+        <form method="post"><input type="hidden" name="action" value="approval">
+        <label><input type="checkbox" name="required" ${row.approval_required ? "checked" : ""}> Require transaction approval</label>
+        <button>Save approval setting</button></form>
+        <h2>Participants</h2><ul>${participants}</ul>
+        <form method="post"><input type="hidden" name="action" value="participant">
+        <label>Name <input name="name" required maxlength="80"></label><button>Add participant</button></form>
+        <h2>Sign-in access</h2><ul>${accounts}</ul>
+        <form method="post"><input type="hidden" name="action" value="member">
+        <label>Gmail address <input name="email" type="email" required></label>
+        <label>Access <select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="remove">Remove access</option></select></label>
+        <button>Update access</button></form>
+        <a href="${root}/?workspace=${row.id}">Open ledger</a>`);
+    });
+    routes.post("/:id", async (req, res) => {
+      const id = req.params.id;
+      await transact(pool, async conn => {
+        const row = await get(id, req.session.email, conn);
+        if (row?.role !== "admin") throw new LedgerForbidden("Only a workspace admin can change its settings.");
+        const action = z.enum(["approval", "participant", "member"]).parse(req.body.action);
+        if (action === "participant") {
+          const name = label.parse(req.body.name);
+          if (Object.keys(row.participants).length >= 50) throw new LedgerConflict("A workspace can have up to 50 participants.");
+          if (Object.values(row.participants).some(existing => existing.toLowerCase() === name.toLowerCase())) {
+            throw new LedgerConflict("A participant with that name already exists.");
+          }
+          row.participants["p_" + randomUUID()] = name;
+          await conn.query(`UPDATE ${settingsTable} SET participants = $2::jsonb WHERE id = $1`, [id, JSON.stringify(row.participants)]);
+          return;
+        }
+        if (action === "member") {
+          const { email, role } = z.object({ email: emailField, role: z.enum(["viewer", "editor", "remove"]) }).parse(req.body);
+          const current = await get(id, email, conn);
+          if (current?.role === "admin") throw new LedgerConflict("The workspace admin’s access cannot be changed here.");
+          if (role === "remove") await conn.query(`DELETE FROM ${memberTable} WHERE workspace_id = $1 AND email = $2`, [id, email]);
+          else await conn.query(`
+            INSERT INTO ${memberTable} VALUES ($1, $2, $3)
+            ON CONFLICT (workspace_id, email) DO UPDATE SET role = excluded.role
+          `, [id, email, role]);
+        }
+        const required = action === "approval" ? req.body.required === "on" : row.approval_required;
+        const { rowCount } = await conn.query(`SELECT 1 FROM ${memberTable} WHERE workspace_id = $1 AND role IN ('admin', 'editor') LIMIT 2`, [id]);
+        if (required && rowCount < 2) throw new LedgerConflict("Approval requires at least two admins or editors.");
+        if (action === "approval") await conn.query(`UPDATE ${settingsTable} SET approval_required = $2 WHERE id = $1`, [id, required]);
+      });
+      res.redirect(303, root + "/workspaces/" + id);
+    });
+    return routes;
+  }
+  return { access, get, initialize, router, scopedStore };
+}
