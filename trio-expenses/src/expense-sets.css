@@ -4,6 +4,7 @@
 .set-topbar .top-actions { margin-left: auto; }
 .page-heading, .draft-scope { overflow-wrap: anywhere; }
 .draft-scope { margin-bottom: 13px; font-size: .875rem; }
+.field-help { margin: 3px 0 9px; color: var(--muted); font-size: .82rem; line-height: 1.45; }
 .settlement-review { display: grid; gap: 14px; }
 .settlement-review section > p { margin-top: 5px; font-size: .9rem; color: var(--muted); line-height: 1.5; }
 .settlement-review section h3 { font-size: 1rem; }

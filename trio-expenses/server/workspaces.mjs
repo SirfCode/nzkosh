@@ -1,7 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { Router, urlencoded } from "express";
 import { z } from "zod";
-import { createStore, LedgerConflict, LedgerForbidden, schema, transact } from "./store.mjs";
+import { createStore, initializeSets, LedgerConflict, LedgerForbidden, schema, transact } from "./store.mjs";
 import { JAPAN_SET } from "../src/expense-sets.ts";
 import { participantOrder } from "../src/ledger.ts";
 import { useTrioSchema } from "./trio-schema.mjs";
@@ -62,10 +62,20 @@ export function createWorkspaces(pool, profile, existingEmails) {
         INSERT INTO ${settingsTable} (id, name, approval_required, participants)
         VALUES ('trio', 'Trio Expenses', true, $1::jsonb) ON CONFLICT DO NOTHING
       `, [JSON.stringify(profile)]);
-      if (!inserted.rowCount) return;
-      for (const email of new Set([...existingEmails, TRIO_ADMIN])) {
+      if (inserted.rowCount) for (const email of new Set([...existingEmails, TRIO_ADMIN])) {
         await conn.query(`INSERT INTO ${memberTable} VALUES ('trio', $1, $2)`,
           [email, email === TRIO_ADMIN ? "admin" : "editor"]);
+      }
+      const { rows } = await conn.query(`SELECT id, participants FROM ${settingsTable}`);
+      for (const row of rows) {
+        if (row.id === TRIO) await useTrioSchema(conn);
+        else {
+          if (!workspaceId.test(row.id)) throw new Error("Invalid workspace ID.");
+          await conn.query(`SET LOCAL search_path TO "lk_${row.id}", pg_catalog`);
+        }
+        await conn.query(schema);
+        await initializeSets(conn, row.id === TRIO ? JAPAN_SET : { ...JAPAN_SET, name: "General" },
+          participantOrder(row.participants));
       }
     });
   }
@@ -136,6 +146,7 @@ export function createWorkspaces(pool, profile, existingEmails) {
         await conn.query(`INSERT INTO ${memberTable} VALUES ($1, $2, 'admin')`, [id, email]);
         await conn.query(`CREATE SCHEMA "lk_${id}"; SET LOCAL search_path TO "lk_${id}", pg_catalog;`);
         await conn.query(schema);
+        await initializeSets(conn, { ...JAPAN_SET, name: "General" }, ["owner"]);
       });
       res.redirect(303, root + "/workspaces");
     });

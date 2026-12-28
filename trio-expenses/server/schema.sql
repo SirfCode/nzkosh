@@ -1,8 +1,10 @@
 CREATE TABLE IF NOT EXISTS "TE_expense_sets" (
   id text PRIMARY KEY,
   name text NOT NULL,
-  name_key text NOT NULL UNIQUE
+  name_key text NOT NULL UNIQUE,
+  participants jsonb NOT NULL DEFAULT '["owner", "member2", "member3"]'::jsonb
 );
+ALTER TABLE "TE_expense_sets" ADD COLUMN IF NOT EXISTS participants jsonb NOT NULL DEFAULT '["owner", "member2", "member3"]'::jsonb;
 CREATE TABLE IF NOT EXISTS "TE_ledger" (
   id text PRIMARY KEY,
   date date NOT NULL,

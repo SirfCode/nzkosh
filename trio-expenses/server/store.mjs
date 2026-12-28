@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { allocatedEntries, JAPAN_SET, planCombined } from "../src/expense-sets.ts";
+import { allocatedEntries, JAPAN_SET, normalizeSetName, planCombined } from "../src/expense-sets.ts";
 
 export const schema = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
 const snapshot = `
@@ -60,7 +60,7 @@ function asRequest(row, actor) {
 function toWorkspace(row, actor, defaultSet = JAPAN_SET) {
   const runs = row.runs.map(({ id, date, created, details }) => ({ ...details, id, date, created: Number(created) }));
   return {
-    sets: [defaultSet, ...row.sets],
+    sets: row.sets,
     entries: [...row.entries.map(asEntry), ...runs.flatMap(allocatedEntries)],
     runs,
     requests: row.requests.map(request => asRequest(request, actor)),
@@ -145,19 +145,67 @@ async function applyRequest(conn, request) {
   await bump(conn);
 }
 
+export async function initializeSets(conn, defaultSet, participants) {
+  await conn.query('ALTER TABLE "TE_ledger_state" ADD COLUMN IF NOT EXISTS sets_initialized boolean NOT NULL DEFAULT false');
+  const { rowCount } = await conn.query('UPDATE "TE_ledger_state" SET sets_initialized = true WHERE id = 1 AND NOT sets_initialized');
+  if (!rowCount) return;
+  await conn.query('UPDATE "TE_expense_sets" SET participants = $1::jsonb', [JSON.stringify(participants)]);
+  await conn.query(`INSERT INTO "TE_expense_sets" (id, name, name_key, participants)
+    VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING`,
+  [defaultSet.id, defaultSet.name, normalizeSetName(defaultSet.name), JSON.stringify(participants)]);
+}
+
 export function createStore(pool, defaultSet = JAPAN_SET) {
   return {
-    initialize: () => transact(pool, client => client.query(schema)),
+    initialize: () => transact(pool, async client => {
+      await client.query(schema);
+      await initializeSets(client, defaultSet, defaultSet.participants);
+    }),
     read: actor => transact(pool, async conn => toWorkspace(await sameSnapshot(conn), actor, defaultSet)),
-    createSet: ({ id, name, nameKey }) => transact(pool, async conn => {
+    createSet: ({ id, name, nameKey, participants }) => transact(pool, async conn => {
       const { rows: [created] } = await conn.query(
-        'INSERT INTO "TE_expense_sets" (id, name, name_key) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id, name',
-        [id, name, nameKey],
+        'INSERT INTO "TE_expense_sets" (id, name, name_key, participants) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING id, name, participants',
+        [id, name, nameKey, JSON.stringify(participants)],
       );
       if (created) return { status: 201, value: created };
-      const { rows: [previous] } = await conn.query('SELECT id, name FROM "TE_expense_sets" WHERE id = $1', [id]);
+      const { rows: [previous] } = await conn.query('SELECT id, name, participants FROM "TE_expense_sets" WHERE id = $1', [id]);
       if (previous?.name === name) return { status: 200, value: previous };
       throw new LedgerConflict("A set with that name already exists.");
+    }),
+    updateSet: ({ id, name, nameKey, participants }) => transact(pool, async conn => {
+      const { rowCount: duplicateName } = await conn.query('SELECT 1 FROM "TE_expense_sets" WHERE name_key = $1 AND id <> $2', [nameKey, id]);
+      if (duplicateName) throw new LedgerConflict("A set with that name already exists.");
+      const { rows: entries } = await conn.query(`SELECT details FROM "TE_ledger" WHERE coalesce(set_id, 'japan-trip') = $1`, [id]);
+      const { rows: allocations } = await conn.query(`SELECT a AS details FROM "TE_combined_settlements" c,
+        jsonb_array_elements(coalesce(c.details->'allocations', '[]'::jsonb)) a WHERE a->>'setId' = $1`, [id]);
+      const { rows: requests } = await conn.query(`SELECT coalesce(after_data, before_data) AS details FROM "TE_transaction_requests"
+        WHERE decision IS NULL AND coalesce(after_data->>'setId', before_data->>'setId') = $1`, [id]);
+      const used = new Set([
+        ...entries.flatMap(row => [row.details.payer, ...(row.details.beneficiaries ?? [])]),
+        ...allocations.flatMap(row => [row.details.from, row.details.to]),
+        ...requests.flatMap(row => [row.details.payer, ...(row.details.beneficiaries ?? [])]),
+      ]);
+      if ([...used].some(person => !participants.includes(person))) {
+        throw new LedgerConflict("A participant used by this set’s transactions cannot be removed.");
+      }
+      const { rows: [updated] } = await conn.query(
+        'UPDATE "TE_expense_sets" SET name = $2, name_key = $3, participants = $4::jsonb WHERE id = $1 RETURNING id, name, participants',
+        [id, name, nameKey, JSON.stringify(participants)],
+      );
+      if (!updated) throw new LedgerConflict("This expense set no longer exists.");
+      return { status: 200, value: updated };
+    }),
+    removeSet: ({ id }) => transact(pool, async conn => {
+      const { rows: [{ count }] } = await conn.query(`SELECT
+        (SELECT count(*) FROM "TE_ledger" WHERE coalesce(set_id, 'japan-trip') = $1)
+        + (SELECT count(*) FROM "TE_combined_settlements" WHERE EXISTS
+          (SELECT 1 FROM jsonb_array_elements(coalesce(details->'allocations', '[]'::jsonb)) a WHERE a->>'setId' = $1))
+        + (SELECT count(*) FROM "TE_transaction_requests" WHERE coalesce(after_data->>'setId', before_data->>'setId') = $1
+          OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(after_data->'allocations', '[]'::jsonb)) a WHERE a->>'setId' = $1)) AS count`, [id]);
+      if (Number(count)) throw new LedgerConflict("Remove this set’s transactions and approval history before deleting it.");
+      const { rowCount } = await conn.query('DELETE FROM "TE_expense_sets" WHERE id = $1', [id]);
+      if (!rowCount) throw new LedgerConflict("This expense set no longer exists.");
+      return { status: 200, value: { id } };
     }),
     saveEntry: ({ id, date, revision, setId, details, requestId }, actor) => transact(pool, async conn => {
       const action = revision ? "edit" : "create";
@@ -183,7 +231,7 @@ export function createStore(pool, defaultSet = JAPAN_SET) {
         });
       }
       if (before) throw editConflict();
-      if (setId && setId !== JAPAN_SET.id) {
+      if (setId) {
         const { rowCount } = await conn.query('SELECT 1 FROM "TE_expense_sets" WHERE id = $1', [setId]);
         if (!rowCount) throw new LedgerConflict("Choose an existing expense set.");
       }
@@ -244,7 +292,7 @@ export function createStore(pool, defaultSet = JAPAN_SET) {
       const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
       const totals = { sets: payload.sets.length, entries: payload.entries.length, combinedSettlements: payload.runs.length };
       if (target.import_digest === digest) return { status: 200, value: totals };
-      if (target.import_digest || target.sets.length || target.entries.length || target.runs.length || target.requests.length) {
+      if (target.import_digest || target.sets.some(set => set.id !== defaultSet.id) || target.entries.length || target.runs.length || target.requests.length) {
         throw new LedgerConflict("Trio Expenses already contains data.");
       }
       for (const row of payload.sets) {

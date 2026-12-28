@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ArrowDownUp, ArrowRight, Banknote, ChartNoAxesColumn, Check, ChevronDown, CircleHelp, Download, FolderOpen,
-  LayoutDashboard, ListFilter, MapPin, NotebookPen, Plus, ReceiptText, RefreshCw, Repeat2, Search, Users, Wallet, X,
+  LayoutDashboard, ListFilter, MapPin, NotebookPen, Plus, ReceiptText, RefreshCw, Repeat2, Search, Settings, Trash2, Users, Wallet, X,
 } from "lucide-react";
 import {
   categories, currencies, inr, participantOrder, settlements, splitShares, summarize, toPaise,
@@ -47,12 +47,12 @@ const netLabel = (balance: number) => balance > 0 ? "To receive" : balance < 0 ?
 const signed = (balance: number) => balance > 0 ? "+" + inr(balance) : inr(balance);
 const empty: Workspace = { sets: [isTrio ? JAPAN_SET : { ...JAPAN_SET, name: "General" }], entries: [], runs: [], requests: [], revision: 0 };
 
-function fresh(setId: string, transfer?: Transfer): Draft {
+function fresh(setId: string, participants: Person[], transfer?: Transfer): Draft {
   const currency = transfer || !isTrio || setId !== JAPAN_SET.id ? "INR" : "JPY";
   return {
     id: crypto.randomUUID(), kind: transfer ? "settlement" : "expense", date: today(), setId,
-    description: transfer ? "Settlement payment" : "", payer: transfer?.from ?? "owner",
-    beneficiaries: transfer ? [transfer.to] : isTrio ? [...people] : ["owner"], category: transfer ? "Settlement" : "Transport",
+    description: transfer ? "Settlement payment" : "", payer: transfer?.from ?? participants[0],
+    beneficiaries: transfer ? [transfer.to] : [...participants], category: transfer ? "Settlement" : "Transport",
     amount: transfer?.paise ? fixed(transfer.paise) : "", currency,
     rate: currency === "INR" ? "1" : "", note: "",
   };
@@ -128,6 +128,16 @@ function Modal({ title, children, close }: { title: string; children: ReactNode;
   </dialog>;
 }
 
+function ParticipantSettings({ value, change }: { value: Person[]; change: (participants: Person[]) => void }) {
+  return <fieldset className="field benefit-field"><legend>Participants for this set</legend>
+    <p className="field-help">Only these workspace participants can be used in this set’s transactions.</p>
+    <div className="checkboxes">{people.map(person => <label key={person} className="check-option"><input type="checkbox" checked={value.includes(person)} onChange={event => {
+      const next = event.target.checked ? [...value, person] : value.filter(item => item !== person);
+      if (next.length) change(people.filter(item => next.includes(item)));
+    }} />{names[person]}</label>)}</div>
+  </fieldset>;
+}
+
 function writeCsv(filename: string, rows: (string | number)[][]) {
   const data = rows.map(row => row.map(value => {
     let cell = String(value);
@@ -176,6 +186,8 @@ export default function LedgerApp() {
   const [category, setCategory] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [newSet, setNewSet] = useState<ExpenseSet | null>(null);
+  const [setSettings, setSetSettings] = useState<ExpenseSet | null>(null);
+  const [confirmSetDelete, setConfirmSetDelete] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -197,6 +209,8 @@ export default function LedgerApp() {
         people = participantOrder(names);
       }
       setWorkspace(records);
+      setActive(current => current === ALL_SETS || records.sets.some(set => set.id === current)
+        ? current : records.sets[0]?.id ?? ALL_SETS);
       setReady(true);
       setLoadError("");
     } catch (error) {
@@ -225,7 +239,9 @@ export default function LedgerApp() {
   const canEdit = role !== "viewer";
   const approvals = workspace.approvalRequired ?? profile.approvalRequired;
   const scopeTitle = all ? "All expense sets" : setNames.get(active) ?? JAPAN_SET.name;
-  const totals = useMemo(() => summarize(all ? workspace.entries : workspace.entries.filter(item => item.setId === active), people), [workspace, active, all]);
+  const activeSet = workspace.sets.find(set => set.id === active);
+  const scopedPeople = (all ? people : activeSet?.participants ?? people) as Person[];
+  const totals = useMemo(() => summarize(all ? workspace.entries : workspace.entries.filter(item => item.setId === active), scopedPeople), [workspace, active, all, scopedPeople]);
   const combined = useMemo(() => planCombined(workspace.entries, workspace.sets, people), [workspace]);
   const instructions = all ? combined.payments : settlements(totals.balances);
   const outstanding = instructions.reduce((sum, payment) => sum + payment.paise, 0);
@@ -239,7 +255,7 @@ export default function LedgerApp() {
   }), [totals, person, category, query, setNames]);
   const hasFilters = Boolean(query || person || category);
   const estimate = draft ? toPaise(draft.amount, draft.currency === "INR" ? "1" : draft.rate) : null;
-  const draftShares = draft && estimate && draft.kind === "expense" ? splitShares(estimate, draft.beneficiaries, people) : null;
+  const draftShares = draft && estimate && draft.kind === "expense" ? splitShares(estimate, draft.beneficiaries, scopedPeople) : null;
   const reviewStale = review && !review.saved && review.revision !== workspace.revision;
   const filename = isTrio && active === JAPAN_SET.id ? "japan-trip" : all ? "all-expense-sets" : "expense-set";
 
@@ -294,7 +310,7 @@ export default function LedgerApp() {
       return;
     }
     if (!record && all) return;
-    setDraft(record && "id" in record ? { ...record, requestId: crypto.randomUUID() } : fresh(active, record));
+    setDraft(record && "id" in record ? { ...record, requestId: crypto.randomUUID() } : fresh(active, scopedPeople, record));
   }
 
   function openReview() {
@@ -347,6 +363,35 @@ export default function LedgerApp() {
       chooseView("Overview");
       setNewSet(null);
       setNotice("Expense set created");
+      await refresh();
+    } catch (error) { setFormError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function saveSetSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!setSettings || busy) return;
+    setBusy(true);
+    setFormError("");
+    try {
+      await mutate({ action: "updateSet", ...setSettings });
+      setSetSettings(null);
+      setNotice("Expense set updated");
+      await refresh();
+    } catch (error) { setFormError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteSet() {
+    if (!setSettings || busy) return;
+    setBusy(true);
+    setFormError("");
+    try {
+      await mutate({ action: "deleteSet", id: setSettings.id });
+      setSetSettings(null);
+      setConfirmSetDelete(false);
+      switchSet(workspace.sets.find(item => item.id !== setSettings.id)?.id ?? ALL_SETS);
+      setNotice("Expense set deleted");
       await refresh();
     } catch (error) { setFormError((error as Error).message); }
     finally { setBusy(false); }
@@ -405,7 +450,7 @@ export default function LedgerApp() {
   function exportSummary() {
     const rows: (string | number)[][] = [
       ["Expense set", "Person", "Expenses paid INR", "Expense share INR", "Net balance INR", "Status"],
-      ...people.map(name => [scopeTitle, names[name], totals.paid[name] / 100, totals.shares[name] / 100, totals.balances[name] / 100, netLabel(totals.balances[name])]),
+      ...scopedPeople.map(name => [scopeTitle, names[name], totals.paid[name] / 100, totals.shares[name] / 100, totals.balances[name] / 100, netLabel(totals.balances[name])]),
       [], ["Suggested payer", "Recipient", "Amount INR"],
       ...instructions.map(item => [names[item.from], names[item.to], item.paise / 100]),
     ];
@@ -437,7 +482,7 @@ export default function LedgerApp() {
     </div>
     <div className="filters">
       <label className="search-field"><Search size={17} /><input aria-label="Search transactions" placeholder="Search transactions…" value={query} onChange={event => setQuery(event.target.value)} /></label>
-      <label className="filter-select"><Users size={16} /><select aria-label="Filter by person" value={person} onChange={event => setPerson(event.target.value)}><option value="">All people</option>{people.map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={14} /></label>
+      <label className="filter-select"><Users size={16} /><select aria-label="Filter by person" value={person} onChange={event => setPerson(event.target.value)}><option value="">All people</option>{scopedPeople.map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={14} /></label>
       <label className="filter-select"><ListFilter size={16} /><select aria-label="Filter by category" value={category} onChange={event => setCategory(event.target.value)}><option value="">All categories</option>{[...categories, "Settlement"].map(name => <option key={name}>{name}</option>)}</select><ChevronDown size={14} /></label>
       {hasFilters && <button className="text-button clear-filter" onClick={() => { setQuery(""); setPerson(""); setCategory(""); }}>Clear filters</button>}
     </div>
@@ -474,7 +519,7 @@ export default function LedgerApp() {
 
   const balanceSection = <section className="panel balances-panel" aria-labelledby="balances-heading">
     <div className="panel-heading"><div><h2 id="balances-heading">Group balances</h2><p>{all ? "Net INR balances across all sets." : "Net amounts per person in INR."}</p></div><Users size={20} className="heading-icon" /></div>
-    <div className="balance-list">{people.map(name => <div className="balance-row" key={name}>
+    <div className="balance-list">{scopedPeople.map(name => <div className="balance-row" key={name}>
       <span className="person-name"><Avatar person={name} /><strong>{names[name]}</strong></span>
       <div className="balance-value"><strong className={totals.balances[name] > 0 ? "positive" : totals.balances[name] < 0 ? "negative" : ""}>{ready ? signed(totals.balances[name]) : "—"}</strong><span>{ready ? netLabel(totals.balances[name]) : "Pending"}</span></div>
     </div>)}</div>
@@ -491,7 +536,7 @@ export default function LedgerApp() {
     </div></div>}
     <div className="settlement-footer">{all
       ? canEdit && <button className="text-button" disabled={!ready || busy || combinedPending || combined.allocations.length === 0} onClick={openReview}>{combinedPending ? "Combined settlement awaiting approval" : "Review all-set settlement"}</button>
-      : canEdit && people.length > 1 && <button className="text-button" disabled={!ready || busy} onClick={() => openDraft({ from: "owner", to: people[1], paise: 0 })}><Plus size={16} /> Record a settlement</button>}</div>
+      : canEdit && scopedPeople.length > 1 && <button className="text-button" disabled={!ready || busy} onClick={() => openDraft({ from: scopedPeople[0], to: scopedPeople[1], paise: 0 })}><Plus size={16} /> Record a settlement</button>}</div>
   </section>;
 
   return <div className="shell">
@@ -505,7 +550,7 @@ export default function LedgerApp() {
         </button>,
       )}</nav>
       <div className="sidebar-bottom">
-        <div className="members"><span className="sidebar-label">Participants</span><span className="member-names">{people.map(person => names[person]).join(", ")}</span></div>
+        <div className="members"><span className="sidebar-label">{all ? "Workspace participants" : "Set participants"}</span><span className="member-names">{scopedPeople.map(person => names[person]).join(", ")}</span></div>
         <button className="help-button" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /> How balances work</button>
       </div>
     </aside>
@@ -515,7 +560,8 @@ export default function LedgerApp() {
           <a className="button button-secondary" href={workspaceList}>{profile.name} · Workspaces</a>
           {role === "admin" && <a className="button button-secondary" href={workspaceList + "/" + profile.id}>Settings</a>}
           <label className="filter-select scope-selector"><FolderOpen size={17} /><select aria-label="Expense set" value={active} onChange={event => switchSet(event.target.value)}>{workspace.sets.map(set => <option key={set.id} value={set.id}>{set.name}</option>)}<option value={ALL_SETS}>All sets</option></select><ChevronDown size={14} /></label>
-          {canEdit && <button className="button button-secondary" disabled={!ready || busy} onClick={() => { setFormError(""); setNewSet({ id: crypto.randomUUID(), name: "" }); }}><Plus size={17} /> New set</button>}
+          {canEdit && !all && <button className="icon-button" aria-label="Set settings" disabled={!ready || busy} onClick={() => { setFormError(""); setConfirmSetDelete(false); if (activeSet) setSetSettings({ ...activeSet, participants: [...activeSet.participants] }); }}><Settings size={18} /></button>}
+          {canEdit && <button className="button button-secondary" disabled={!ready || busy} onClick={() => { setFormError(""); setNewSet({ id: crypto.randomUUID(), name: "", participants: [...people] }); }}><Plus size={17} /> New set</button>}
         </div>
         <div className="top-actions">
           <button className="button button-secondary" disabled={!ready || busy} onClick={() => setExportOpen(true)}><Download size={17} /><span>Export CSV</span></button>
@@ -537,7 +583,7 @@ export default function LedgerApp() {
         {view === "Settlements" && <section className="panel totals-panel" aria-labelledby="summary-heading">
           <div className="panel-heading"><div><h2 id="summary-heading">Expense summary</h2><p>Expense contributions and shares for {all ? "all sets" : "this set"}.</p></div><ChartNoAxesColumn size={20} className="heading-icon" /></div>
           <div className="table-scroll"><table><thead><tr><th>Person</th><th className="number-cell">Expenses paid</th><th className="number-cell">Expense share</th><th className="number-cell">Net after settlements</th></tr></thead><tbody>
-            {people.map(name => <tr key={name}><td><span className="payer"><Avatar person={name} small />{names[name]}</span></td><td className="number-cell">{ready ? inr(totals.paid[name]) : "—"}</td><td className="number-cell">{ready ? inr(totals.shares[name]) : "—"}</td><td className="number-cell"><strong>{ready ? signed(totals.balances[name]) : "—"}</strong></td></tr>)}
+            {scopedPeople.map(name => <tr key={name}><td><span className="payer"><Avatar person={name} small />{names[name]}</span></td><td className="number-cell">{ready ? inr(totals.paid[name]) : "—"}</td><td className="number-cell">{ready ? inr(totals.shares[name]) : "—"}</td><td className="number-cell"><strong>{ready ? signed(totals.balances[name]) : "—"}</strong></td></tr>)}
           </tbody></table></div>
         </section>}
         {pendingRequests.length > 0 && <section className="panel" aria-labelledby="pending-heading">
@@ -556,9 +602,22 @@ export default function LedgerApp() {
     {newSet && <Modal title="New expense set" close={() => { if (!busy) setNewSet(null); }}>
       <form className="dialog-body" onSubmit={createSet}>
         <label className="field"><span>Set name</span><input required maxLength={80} placeholder="e.g. Real estate expenses" value={newSet.name} onChange={event => setNewSet({ ...newSet, name: event.target.value })} /></label>
+        <ParticipantSettings value={newSet.participants as Person[]} change={participants => setNewSet({ ...newSet, participants })} />
         {formError && <p className="form-error" role="alert">{formError}</p>}
         <div className="dialog-actions"><button type="button" className="button button-secondary" disabled={busy} onClick={() => setNewSet(null)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? "Creating…" : "Create set"}</button></div>
       </form>
+    </Modal>}
+
+    {setSettings && <Modal title={confirmSetDelete ? "Delete expense set?" : "Set settings"} close={() => { if (!busy) setSetSettings(null); }}>
+      {confirmSetDelete ? <div className="dialog-body"><p>Delete “{setSettings.name}”? Only sets without transactions or approval history can be deleted.</p>
+        {formError && <p className="form-error" role="alert">{formError}</p>}
+        <div className="dialog-actions"><button className="button button-secondary" disabled={busy} onClick={() => setConfirmSetDelete(false)}>Go back</button><button className="button button-danger" disabled={busy} onClick={() => void deleteSet()}>{busy ? "Deleting…" : "Delete set"}</button></div>
+      </div> : <form className="dialog-body" onSubmit={saveSetSettings}>
+        <label className="field"><span>Set name</span><input required maxLength={80} value={setSettings.name} onChange={event => setSetSettings({ ...setSettings, name: event.target.value })} /></label>
+        <ParticipantSettings value={setSettings.participants as Person[]} change={participants => setSetSettings({ ...setSettings, participants })} />
+        {formError && <p className="form-error" role="alert">{formError}</p>}
+        <div className="dialog-actions"><button type="button" className="text-button delete-action" disabled={busy} onClick={() => setConfirmSetDelete(true)}><Trash2 size={16} /> Delete set</button><button type="button" className="button button-secondary" disabled={busy} onClick={() => setSetSettings(null)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? "Saving…" : "Save settings"}</button></div>
+      </form>}
     </Modal>}
 
     {review && <Modal title={review.saved ? "Recorded combined settlement" : "Review combined settlement"} close={() => { if (!busy) setReview(null); }}>
@@ -602,17 +661,17 @@ export default function LedgerApp() {
           <label className="field"><span>Paid by</span><span className="select-wrap"><select value={draft.payer} onChange={event => {
             const payer = event.target.value as Person;
             updateDraft({ payer, beneficiaries: draft.kind === "settlement" && draft.beneficiaries.includes(payer) ? [] : draft.beneficiaries });
-          }}>{people.map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={15} /></span></label>
+          }}>{scopedPeople.map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={15} /></span></label>
           <label className="field full"><span>Description</span><input required maxLength={120} placeholder={draft.kind === "expense" ? "e.g. Train tickets to Osaka" : "e.g. Bank transfer"} value={draft.description} onChange={event => updateDraft({ description: event.target.value })} /></label>
           {draft.kind === "expense" ? <label className="field full"><span>Category</span><span className="select-wrap"><select value={draft.category} onChange={event => updateDraft({ category: event.target.value as Category })}>{categories.map(name => <option key={name}>{name}</option>)}</select><ChevronDown size={15} /></span></label>
-            : <label className="field full"><span>Paid to</span><span className="select-wrap"><select required value={draft.beneficiaries[0] ?? ""} onChange={event => updateDraft({ beneficiaries: event.target.value ? [event.target.value as Person] : [] })}><option value="">Choose a recipient</option>{people.filter(name => name !== draft.payer).map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={15} /></span></label>}
+            : <label className="field full"><span>Paid to</span><span className="select-wrap"><select required value={draft.beneficiaries[0] ?? ""} onChange={event => updateDraft({ beneficiaries: event.target.value ? [event.target.value as Person] : [] })}><option value="">Choose a recipient</option>{scopedPeople.filter(name => name !== draft.payer).map(name => <option key={name} value={name}>{names[name]}</option>)}</select><ChevronDown size={15} /></span></label>}
           <label className="field"><span>Original amount</span><input required type="number" min="0.001" step="0.001" max="999999999.999" inputMode="decimal" placeholder="0.00" value={draft.amount} onChange={event => updateDraft({ amount: event.target.value })} /></label>
           <label className="field"><span>Currency</span><span className="select-wrap"><select value={draft.currency} onChange={event => {
             const currency = event.target.value as Currency;
             updateDraft({ currency, rate: currency === "INR" ? "1" : "" });
           }}>{currencies.map(code => <option key={code}>{code}</option>)}</select><ChevronDown size={15} /></span></label>
           {draft.currency !== "INR" && <label className="field full"><span>Exchange rate · INR per 1 {draft.currency}</span><input required type="number" min="0.0000000001" max="999999.9999999999" step="any" inputMode="decimal" placeholder="Enter the rate you want to use" value={draft.rate} onChange={event => updateDraft({ rate: event.target.value })} /></label>}
-          {draft.kind === "expense" && <fieldset className="field full benefit-field"><legend>Who benefited?</legend><div className="checkboxes">{people.map(name => <label key={name} className="check-option"><input type="checkbox" checked={draft.beneficiaries.includes(name)} onChange={event => updateDraft({ beneficiaries: event.target.checked ? [...draft.beneficiaries, name] : draft.beneficiaries.filter(value => value !== name) })} />{names[name]}</label>)}</div></fieldset>}
+          {draft.kind === "expense" && <fieldset className="field full benefit-field"><legend>Who benefited?</legend><div className="checkboxes">{scopedPeople.map(name => <label key={name} className="check-option"><input type="checkbox" checked={draft.beneficiaries.includes(name)} onChange={event => updateDraft({ beneficiaries: event.target.checked ? [...draft.beneficiaries, name] : draft.beneficiaries.filter(value => value !== name) })} />{names[name]}</label>)}</div></fieldset>}
           <label className="field full"><span>Receipt note <small>(optional)</small></span><textarea rows={2} maxLength={2000} placeholder="Receipt reference, link, or payment details" value={draft.note} onChange={event => updateDraft({ note: event.target.value })} /></label>
         </div>
         <div className="conversion">
@@ -669,7 +728,7 @@ export default function LedgerApp() {
     </div></Modal>}
     {helpOpen && <Modal title="How balances work" close={() => setHelpOpen(false)}><div className="dialog-body help-copy">
       <p><strong>Convert.</strong> Enter the INR value of one unit of the original currency. The ledger saves that rate with the payment and rounds the converted total to the nearest paise.</p>
-      <p><strong>Split.</strong> Each expense is divided equally among the people you select. Leftover paise are allocated in the order {people.map(name => names[name]).join(", ")}.</p>
+      <p><strong>Split.</strong> Each expense is divided equally among the people you select. Leftover paise are allocated in the order {scopedPeople.map(name => names[name]).join(", ")}.</p>
       <p><strong>Settle.</strong> A positive balance is money to receive and a negative balance is money to pay. Record each repayment in its set, or choose All sets to review net cash transfers and allocations together.</p>
       <p><strong>Review.</strong> {approvals ? "Another editor must approve new transactions, edits, and deletions." : "New transactions, edits, and deletions post immediately."} Open Audit history to see what changed.</p>
     </div></Modal>}

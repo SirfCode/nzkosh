@@ -20,6 +20,7 @@ const fields = z.object({
   note: z.string().trim().max(2000),
 });
 const uuid = z.string().uuid();
+const setParticipants = z.array(z.string()).min(1).max(50).refine(items => new Set(items).size === items.length);
 const entryRevision = z.number().int().positive().max(2147483646);
 const transaction = fields.extend({
   id: z.string().uuid(),
@@ -71,21 +72,34 @@ export function ledgerRouter(store, sameOrigin) {
       return respond(res, await storeFor(req).decide(parsed, actor));
     }
     if (req.body?.action === "createSet") {
-      const { id, name } = z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(80) }).parse(req.body);
+      const { id, name, participants } = z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(80), participants: setParticipants }).parse(req.body);
+      if (participants.some(id => !(actor.participants ?? people).includes(id))) return res.status(400).json({ error: "Choose available participants." });
       const nameKey = normalizeSetName(name);
       if (!nameKey || [normalizeSetName(JAPAN_SET.name), "general", "all sets"].includes(nameKey)) {
         return res.status(400).json({ error: "Choose a different set name." });
       }
-      return respond(res, await storeFor(req).createSet({ id, name, nameKey }));
+      return respond(res, await storeFor(req).createSet({ id, name, nameKey, participants }));
+    }
+    if (req.body?.action === "updateSet") {
+      const { id, name, participants } = z.object({ id: setId, name: z.string().trim().min(1).max(80), participants: setParticipants }).parse(req.body);
+      if (participants.some(id => !(actor.participants ?? people).includes(id))) return res.status(400).json({ error: "Choose available participants." });
+      const nameKey = normalizeSetName(name);
+      if (!nameKey || nameKey === "all sets") return res.status(400).json({ error: "Choose a different set name." });
+      return respond(res, await storeFor(req).updateSet({ id, name, nameKey, participants }));
+    }
+    if (req.body?.action === "deleteSet") {
+      const { id } = z.object({ id: setId }).parse(req.body);
+      return respond(res, await storeFor(req).removeSet({ id }));
     }
     if (req.body?.action === "recordCombined") {
       const parsed = z.object({ id: z.string().uuid(), revision: safeInt }).parse(req.body);
       return respond(res, await storeFor(req).recordCombined(parsed, actor));
     }
     const { id, date, revision, setId, requestId, ...details } = transaction.parse(req.body);
-    const participants = actor.participants ?? people;
+    const workspace = await storeFor(req).read(actor);
+    const participants = workspace.sets.find(item => item.id === (setId ?? JAPAN_SET.id))?.participants ?? [];
     if (![details.payer, ...details.beneficiaries].every(person => participants.includes(person))) {
-      return res.status(400).json({ error: "Choose participants from this workspace." });
+      return res.status(400).json({ error: "Choose participants configured for this expense set." });
     }
     details.beneficiaries = participants.filter(person => details.beneficiaries.includes(person));
     const settlement = details.kind === "settlement";

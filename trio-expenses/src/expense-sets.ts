@@ -1,8 +1,8 @@
 import { people, settlements, summarize, zeros, type Entry, type Transfer } from "./ledger.ts";
 
-export const JAPAN_SET = { id: "japan-trip", name: "Japan trip" };
+export const JAPAN_SET = { id: "japan-trip", name: "Japan trip", participants: [...people] };
 export const ALL_SETS = "all";
-export type ExpenseSet = { id: string; name: string };
+export type ExpenseSet = { id: string; name: string; participants: string[] };
 export type SetEntry = Entry & { setId: string; combinedId?: string };
 export type Allocation = Transfer & { setId: string };
 export type CombinedPlan = { payments: Transfer[]; allocations: Allocation[] };
@@ -45,8 +45,9 @@ export function planCombined(entries: SetEntry[], sets: ExpenseSet[], participan
   const total = zeros(participants);
   const allocations: Allocation[] = [];
   for (const set of sets) {
-    const { balances } = summarize(bySet.get(set.id) ?? [], participants);
-    for (const person of participants) total[person] += balances[person];
+    const setParticipants = set.participants.length ? set.participants : [...participants];
+    const { balances } = summarize(bySet.get(set.id) ?? [], setParticipants);
+    for (const person of setParticipants) total[person] += balances[person];
     allocations.push(...settlements(balances).map(payment => ({ ...payment, setId: set.id })));
   }
   return { payments: settlements(total), allocations };
