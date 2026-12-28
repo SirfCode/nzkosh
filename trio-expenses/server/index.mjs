@@ -145,6 +145,7 @@ app.use(urlRoot + "/api/ledger", requireSignIn, async (req, res, next) => {
 },
   ledgerRouter(store, sameOrigin));
 app.get(urlRoot + "/favicon.svg", (_req, res) => res.sendFile(fileURLToPath(new URL("favicon.svg", build))));
+app.get(urlRoot + "/workspace-settings.css", (_req, res) => res.sendFile(fileURLToPath(new URL("workspace-settings.css", build))));
 app.get(urlRoot + "/google-login.js", (_req, res) => res.sendFile(fileURLToPath(new URL("google-login.js", build))));
 app.use(urlRoot, (req, res, next) => signedIn(req) ? next() : res.status(401).end(),
   express.static(fileURLToPath(build), { index: false }));

@@ -1,0 +1,80 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.5 Inter, Geist, system-ui, sans-serif;
+  color: #142824;
+  background: #f4f7f4;
+  --muted: #52665d;
+  --green: #104e43;
+  --border: #dce5df;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: var(--green); }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid #127560;
+  outline-offset: 3px;
+}
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.75rem); line-height: 1.12; letter-spacing: -.055em; overflow-wrap: anywhere; }
+h2 { font-size: 1.15rem; letter-spacing: -.025em; }
+p { color: var(--muted); margin-top: .25rem; }
+
+.frame { width: min(100% - 2.5rem, 65rem); margin-inline: auto; }
+.topbar { background: white; border-bottom: 1px solid var(--border); }
+.topbar-inner, .page-title, .approval, .approval form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.topbar-inner { min-height: 4.5rem; }
+.brand { display: inline-flex; align-items: center; gap: .65rem; font-weight: 750; text-decoration: none; color: inherit; }
+.brand span { display: grid; place-items: center; width: 2.35rem; height: 2.35rem; border-radius: .65rem; background: var(--green); color: #d0f381; font-size: 1.3rem; }
+.version { color: var(--muted); font-variant-numeric: tabular-nums; }
+main.frame { padding-block: clamp(1.5rem, 4vw, 3.5rem); }
+.page-title { margin-bottom: 1.5rem; }
+.card {
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: .9rem;
+  box-shadow: 0 2px 5px #20362808;
+}
+.approval { margin-bottom: 1rem; border-left: 4px solid #3c8069; }
+.approval form { flex-wrap: wrap; justify-content: flex-end; }
+.settings-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); gap: 1rem; align-items: start; }
+
+.rows, .directory { list-style: none; }
+.rows { padding: 0; margin: .9rem 0; }
+.rows li, .directory li { display: flex; align-items: center; gap: .7rem; padding: .65rem 0; border-bottom: 1px solid var(--border); min-width: 0; overflow-wrap: anywhere; }
+.rows li:last-child, .directory li:last-child { border-bottom: 0; }
+.directory { margin: 0 0 1rem; }
+.directory li { flex-wrap: wrap; }
+.directory a:first-child { font-weight: 700; }
+.settings-link { margin-left: auto; }
+.avatar { display: grid; flex: 0 0 2rem; height: 2rem; place-items: center; border-radius: 50%; background: #e4f0e6; color: #235d47; font-size: .85rem; font-weight: 750; }
+.email { flex: 1; min-width: 0; }
+.role { flex: 0 0 auto; padding: .18rem .55rem; border-radius: 999px; background: #edf1ef; color: #40574e; text-transform: capitalize; font-size: .75rem; font-weight: 700; }
+.role-admin { color: #205547; background: #e0efe3; }
+.role-editor { color: #4f4277; background: #eee9f8; }
+.card-form { border-top: 1px solid var(--border); padding-top: 1rem; }
+.access-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(8.5rem, auto); gap: .7rem; }
+
+form { margin: 0; }
+label { display: grid; gap: .3rem; margin-bottom: .7rem; font-size: .88rem; font-weight: 650; }
+label.check { display: inline-flex; align-items: center; gap: .5rem; margin: 0; }
+.check input { width: 1.1rem; height: 1.1rem; accent-color: var(--green); }
+input:not([type="checkbox"]), select { width: 100%; min-height: 2.65rem; border: 1px solid #cbd8d0; border-radius: .5rem; padding: .5rem .65rem; background: #fff; font: inherit; color: inherit; }
+button, .button { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 2.55rem; padding: .45rem .8rem; border: 1px solid transparent; border-radius: .5rem; background: var(--green); color: white; font: inherit; font-size: .88rem; font-weight: 700; cursor: pointer; text-decoration: none; white-space: nowrap; }
+button:hover, .button:hover { background: #0a3d34; }
+.secondary { background: white; color: #234238; border-color: #cbd8d0; }
+.secondary:hover { background: #eaf3eb; }
+.card > h2 + form { margin-top: .75rem; }
+
+@media (max-width: 720px) {
+  .settings-grid, .access-fields { grid-template-columns: 1fr; }
+  .approval, .page-title { flex-wrap: wrap; }
+  .approval form { justify-content: flex-start; }
+}

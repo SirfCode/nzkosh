@@ -88,13 +88,15 @@ export function createWorkspaces(pool, profile, existingEmails) {
 
   function router(root, version) {
     const routes = Router();
-    const page = (res, title, content) => res.type("html").send(`<!doctype html><html lang="en">
+    const page = (res, title, content, action = "") => res.type("html").send(`<!doctype html><html lang="en"><head>
       <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>${escape(title)} · LedgerKosh</title>
-      <style>body{font:16px system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem;color:#172034}
-      label{display:block;margin:.6rem 0}input,select,button{font:inherit;padding:.4rem}form{margin:1rem 0}li{margin:.4rem 0}</style>
-      <header><a href="${root}/workspaces">LedgerKosh</a> <small>v${escape(version)}</small></header>
-      <main><h1>${escape(title)}</h1>${content}</main></html>`);
+      <link rel="stylesheet" href="${root}/workspace-settings.css"></head><body>
+      <header class="topbar"><div class="frame topbar-inner">
+        <a class="brand" href="${root}/workspaces"><span aria-hidden="true">¥</span>LedgerKosh</a>
+        <small class="version">v${escape(version)}</small>
+      </div></header>
+      <main class="frame"><div class="page-title"><h1>${escape(title)}</h1>${action}</div>${content}</main></body></html>`);
     routes.get("/", async (req, res) => {
       const isPlatformAdmin = req.session.email === SUPER_ADMIN;
       const { rows } = await pool.query(`
@@ -102,16 +104,17 @@ export function createWorkspaces(pool, profile, existingEmails) {
         LEFT JOIN ${memberTable} m ON m.workspace_id = w.id AND m.email = $1
         WHERE $2 OR m.email IS NOT NULL ORDER BY w.name, w.id
       `, [req.session.email, isPlatformAdmin]);
-      const links = rows.map(row => `<li><a href="${root}/?workspace=${row.id}">${escape(row.name)}</a> · ${row.role}
-        ${row.role === "admin" ? `· <a href="${root}/workspaces/${row.id}">Settings</a>` : ""}</li>`).join("");
-      const create = isPlatformAdmin ? `<h2>Create workspace</h2><form method="post" action="${root}/workspaces">
+      const links = rows.map(row => `<li><a href="${root}/?workspace=${row.id}">${escape(row.name)}</a>
+        <span class="role role-${row.role}">${row.role}</span>
+        ${row.role === "admin" ? `<a class="settings-link" href="${root}/workspaces/${row.id}">Settings</a>` : ""}</li>`).join("");
+      const create = isPlatformAdmin ? `<section class="card"><h2>Create workspace</h2><form method="post" action="${root}/workspaces">
         ${formTokenInput(req)}
         <label>Workspace name <input name="name" required maxlength="80"></label>
         <label>Admin Gmail address <input name="email" type="email" required></label>
         <label>First participant name <input name="participant" required maxlength="80"></label>
-        <button>Create workspace</button></form>` : "";
-      page(res, "Workspaces", (links ? `<ul>${links}</ul>` : "<p>You don’t have any workspace memberships.</p>")
-        + create + `<form method="post" action="${root}/logout">${formTokenInput(req)}<button>Sign out</button></form>`);
+        <button>Create workspace</button></form></section>` : "";
+      page(res, "Workspaces", (links ? `<ul class="directory card">${links}</ul>` : "<p>You don’t have any workspace memberships.</p>")
+        + create, `<form method="post" action="${root}/logout">${formTokenInput(req)}<button class="secondary">Sign out</button></form>`);
     });
     routes.use(urlencoded({ extended: false, limit: "8kb" }));
     routes.use((req, res, next) => {
@@ -138,21 +141,38 @@ export function createWorkspaces(pool, profile, existingEmails) {
       const row = await get(req.params.id, req.session.email);
       if (row?.role !== "admin") return res.sendStatus(403);
       const { rows } = await pool.query(`SELECT email, role FROM ${memberTable} WHERE workspace_id = $1 ORDER BY email`, [row.id]);
-      const accounts = rows.map(member => `<li>${escape(member.email)} · ${member.role}</li>`).join("");
-      const participants = Object.values(row.participants).map(name => `<li>${escape(name)}</li>`).join("");
+      const accounts = rows.map(member => `<li><span class="email">${escape(member.email)}</span>
+        <span class="role role-${member.role}">${member.role}</span></li>`).join("");
+      const participants = Object.values(row.participants).map(name =>
+        `<li><span class="avatar" aria-hidden="true">${escape(Array.from(name)[0]?.toUpperCase() ?? "")}</span>${escape(name)}</li>`).join("");
       page(res, row.name + " settings", `
-        <form method="post">${formTokenInput(req)}<input type="hidden" name="action" value="approval">
-        <label><input type="checkbox" name="required" ${row.approval_required ? "checked" : ""}> Require transaction approval</label>
-        <button>Save approval setting</button></form>
-        <h2>Participants</h2><ul>${participants}</ul>
-        <form method="post">${formTokenInput(req)}<input type="hidden" name="action" value="participant">
-        <label>Name <input name="name" required maxlength="80"></label><button>Add participant</button></form>
-        <h2>Sign-in access</h2><ul>${accounts}</ul>
-        <form method="post">${formTokenInput(req)}<input type="hidden" name="action" value="member">
-        <label>Gmail address <input name="email" type="email" required></label>
-        <label>Access <select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="remove">Remove access</option></select></label>
-        <button>Update access</button></form>
-        <a href="${root}/?workspace=${row.id}">Open ledger</a>`);
+        <section class="card approval" aria-labelledby="approval-heading">
+          <div><h2 id="approval-heading">Transaction approval</h2>
+          <p>${row.approval_required ? "New transactions, edits, and deletions need approval from another editor." : "New transactions, edits, and deletions post immediately."}</p></div>
+          <form method="post">${formTokenInput(req)}<input type="hidden" name="action" value="approval">
+            <label class="check"><input type="checkbox" name="required" ${row.approval_required ? "checked" : ""}> Require approval</label>
+            <button class="secondary">Save setting</button>
+          </form>
+        </section>
+        <div class="settings-grid">
+          <section class="card" aria-labelledby="participants-heading">
+            <h2 id="participants-heading">Participants</h2><p>Names you can use in transactions.</p>
+            <ul class="rows">${participants}</ul>
+            <form class="card-form" method="post">${formTokenInput(req)}<input type="hidden" name="action" value="participant">
+              <label>Participant name <input name="name" required maxlength="80" autocomplete="off"></label>
+              <button>Add participant</button>
+            </form>
+          </section>
+          <section class="card" aria-labelledby="access-heading">
+            <h2 id="access-heading">Sign-in access</h2><p>People who can open this workspace.</p>
+            <ul class="rows">${accounts}</ul>
+            <form class="card-form" method="post">${formTokenInput(req)}<input type="hidden" name="action" value="member">
+              <div class="access-fields"><label>Gmail address <input name="email" type="email" required autocomplete="off"></label>
+              <label>Access <select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="remove">Remove access</option></select></label></div>
+              <button>Update access</button>
+            </form>
+          </section>
+        </div>`, `<a class="button secondary" href="${root}/?workspace=${row.id}">Open ledger <span aria-hidden="true">↗</span></a>`);
     });
     routes.post("/:id", async (req, res) => {
       const id = req.params.id;
