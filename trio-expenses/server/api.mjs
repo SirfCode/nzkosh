@@ -60,7 +60,7 @@ export function ledgerRouter(store, sameOrigin) {
   const router = Router();
   router.get("/", async (req, res) => res.json(await store.read(ledgerActor(req))));
   router.use((req, res, next) => {
-    if (!sameOrigin(req)) return res.status(403).json({ error: "Open Trio Expenses to update the ledger." });
+    if (!sameOrigin(req)) return res.status(403).json({ error: "Open LedgerKosh to update the ledger." });
     next();
   }, json({ limit: "24kb" }));
   router.post("/", async (req, res) => {
@@ -113,6 +113,6 @@ export function apiError(error, _req, res, _next) {
   if (error instanceof z.ZodError || ["entity.parse.failed", "entity.too.large"].includes(error.type)) {
     return res.status(400).json({ error: "Check the transaction or migration details." });
   }
-  console.error("Trio Expenses request failed.");
+  console.error("LedgerKosh request failed.");
   return res.status(500).json({ error: "Couldn’t complete this operation. Try again." });
 }

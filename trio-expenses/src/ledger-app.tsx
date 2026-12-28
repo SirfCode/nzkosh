@@ -481,8 +481,8 @@ export default function LedgerApp() {
 
   return <div className="shell">
     <aside className="sidebar">
-      <button className="brand" onClick={() => chooseView("Overview")} aria-label="Trio Expenses overview">
-        <span className="brand-icon" aria-hidden="true">¥</span><span><strong>Trio Expenses</strong><small>Shared expense ledger</small></span>
+      <button className="brand" onClick={() => chooseView("Overview")} aria-label="LedgerKosh overview">
+        <span className="brand-icon" aria-hidden="true">¥</span><span><strong>LedgerKosh</strong><small>Shared expense ledger</small></span>
       </button>
       <nav aria-label="Ledger navigation">{navigation.map(({ name, icon: Icon }) =>
         <button key={name} aria-current={view === name ? "page" : undefined} className={view === name ? "nav-active" : ""} onClick={() => chooseView(name)}>

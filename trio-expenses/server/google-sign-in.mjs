@@ -5,14 +5,14 @@ const gmailPattern = /^[a-z0-9](?:[a-z0-9.]*[a-z0-9])?@gmail\.com$/;
 const challengeTtl = 10 * 60 * 1000;
 const normalize = value => typeof value === "string" ? value.trim().toLowerCase() : "";
 const invalidLogin = { status: 401, error: "Google sign-in could not be verified. Refresh the page and try again." };
-const deniedLogin = { status: 403, error: "This Google account has not been given access to Trio Expenses." };
+const deniedLogin = { status: 403, error: "This Google account has not been given access to LedgerKosh." };
 
 export function readGoogleSettings(env) {
   const clientId = env.TRIO_GOOGLE_CLIENT_ID?.trim();
   const addresses = env.TRIO_ALLOWED_EMAILS?.split(",").map(normalize) ?? [];
   if (!clientIdPattern.test(clientId ?? "") || addresses.length !== 3
       || new Set(addresses.map(email => email.replaceAll(".", ""))).size !== addresses.length || !addresses.every(email => gmailPattern.test(email))) {
-    throw new Error("Trio Expenses requires a Google Web client ID and three distinct Gmail addresses.");
+    throw new Error("LedgerKosh requires a Google Web client ID and three distinct Gmail addresses.");
   }
   return { clientId, allowedEmails: new Set(addresses) };
 }
@@ -56,7 +56,7 @@ export function googleLoginPage({ urlRoot, clientId, nonce }) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Trio Expenses</title>
+  <title>LedgerKosh</title>
   <link rel="icon" href="${urlRoot}/favicon.svg">
   <script defer src="https://accounts.google.com/gsi/client"></script>
   <script defer src="${urlRoot}/google-login.js"></script>
@@ -68,7 +68,7 @@ export function googleLoginPage({ urlRoot, clientId, nonce }) {
 </head>
 <body>
   <main>
-    <h1>Trio Expenses</h1>
+    <h1>LedgerKosh</h1>
     <p>Sign in with an approved Gmail account.</p>
     <div id="google-button" data-client-id="${clientId}" data-nonce="${nonce}" data-login-url="${urlRoot}/login" data-home-url="${urlRoot}/"></div>
     <p class="error" id="login-status" role="status"></p>

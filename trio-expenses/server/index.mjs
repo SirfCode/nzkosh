@@ -18,9 +18,9 @@ app.set("trust proxy", 1);
 
 const { DATABASE_URL, TRIO_SESSION_KEY, TRIO_IMPORT_TOKEN, RENDER_EXTERNAL_HOSTNAME } = process.env;
 const importExpiresAt = Date.parse(process.env.TRIO_IMPORT_EXPIRES_AT ?? "");
-if (!DATABASE_URL || !TRIO_SESSION_KEY) throw new Error("Trio Expenses is missing required environment settings.");
+if (!DATABASE_URL || !TRIO_SESSION_KEY) throw new Error("LedgerKosh is missing required environment settings.");
 const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
-pool.on("error", () => console.error("Trio Expenses database connection failed."));
+pool.on("error", () => console.error("LedgerKosh database connection failed."));
 const store = createStore(pool);
 const googleSettings = readGoogleSettings(process.env);
 const google = new OAuth2Client(googleSettings.clientId);
@@ -72,7 +72,7 @@ function signedIn(req) {
 }
 app.post(urlRoot + "/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 12 }),
   json({ limit: "16kb" }), async (req, res) => {
-    if (!sameOrigin(req)) return res.status(403).json({ error: "Open Trio Expenses to sign in." });
+    if (!sameOrigin(req)) return res.status(403).json({ error: "Open LedgerKosh to sign in." });
     const result = await verifyGoogleSignIn({
       credential: req.body?.credential,
       challenge: req.session?.challenge,
@@ -108,4 +108,4 @@ app.use(urlRoot, (req, res, next) => signedIn(req) ? next() : res.status(401).en
 app.use(apiError);
 
 await store.initialize();
-app.listen(Number(process.env.PORT || 10000), "0.0.0.0", () => console.log("Trio Expenses is ready."));
+app.listen(Number(process.env.PORT || 10000), "0.0.0.0", () => console.log("LedgerKosh is ready."));
