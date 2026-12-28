@@ -80,7 +80,7 @@ app.post(urlRoot + "/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 12 }),
       verifyIdToken: input => google.verifyIdToken(input),
     });
     if (result.status !== 200) return res.status(result.status).json({ error: result.error });
-    req.session = { googleSub: result.sub, email: result.email, expiresAt: Date.now() + ttl };
+    req.session = { googleSub: result.sub, email: result.email, name: result.name, expiresAt: Date.now() + ttl };
     return res.status(200).json({ signedIn: true });
   });
 app.post(urlRoot + "/logout", (req, res) => {

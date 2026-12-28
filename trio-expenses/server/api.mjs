@@ -2,7 +2,7 @@ import { Router, json } from "express";
 import { z } from "zod";
 import { categories, currencies, people, toPaise, validDate } from "../src/ledger.ts";
 import { JAPAN_SET, normalizeSetName } from "../src/expense-sets.ts";
-import { LedgerConflict } from "./store.mjs";
+import { LedgerConflict, LedgerForbidden } from "./store.mjs";
 
 const person = z.enum(people);
 const safeInt = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -19,12 +19,15 @@ const fields = z.object({
   rate: z.string().trim().max(24),
   note: z.string().trim().max(2000),
 });
+const uuid = z.string().uuid();
+const entryRevision = z.number().int().positive().max(2147483646);
 const transaction = fields.extend({
   id: z.string().uuid(),
   date,
-  revision: z.number().int().positive().max(2147483646).optional(),
+  revision: entryRevision.optional(),
+  requestId: uuid.optional(),
   setId: setId.optional(),
-});
+}).refine(item => !item.revision || Boolean(item.requestId));
 
 const payment = z.object({ from: person, to: person, paise: safeInt.positive() })
   .refine(item => item.from !== item.to);
@@ -49,14 +52,23 @@ function respond(res, outcome) {
   res.status(outcome.status).json(outcome.value);
 }
 
+function ledgerActor(req) {
+  return { subject: req.session.googleSub, name: req.session.name || req.session.email };
+}
+
 export function ledgerRouter(store, sameOrigin) {
   const router = Router();
-  router.get("/", async (_req, res) => res.json(await store.read()));
+  router.get("/", async (req, res) => res.json(await store.read(ledgerActor(req))));
   router.use((req, res, next) => {
     if (!sameOrigin(req)) return res.status(403).json({ error: "Open Trio Expenses to update the ledger." });
     next();
   }, json({ limit: "24kb" }));
   router.post("/", async (req, res) => {
+    const actor = ledgerActor(req);
+    if (req.body?.action === "decide") {
+      const parsed = z.object({ id: uuid, decision: z.enum(["approved", "declined", "withdrawn"]) }).parse(req.body);
+      return respond(res, await store.decide(parsed, actor));
+    }
     if (req.body?.action === "createSet") {
       const { id, name } = z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(80) }).parse(req.body);
       const nameKey = normalizeSetName(name);
@@ -67,9 +79,9 @@ export function ledgerRouter(store, sameOrigin) {
     }
     if (req.body?.action === "recordCombined") {
       const parsed = z.object({ id: z.string().uuid(), revision: safeInt }).parse(req.body);
-      return respond(res, await store.recordCombined(parsed));
+      return respond(res, await store.recordCombined(parsed, actor));
     }
-    const { id, date, revision, setId, ...details } = transaction.parse(req.body);
+    const { id, date, revision, setId, requestId, ...details } = transaction.parse(req.body);
     details.beneficiaries = people.filter(person => details.beneficiaries.includes(person));
     const settlement = details.kind === "settlement";
     if (settlement && (details.beneficiaries.length !== 1 || details.beneficiaries[0] === details.payer)) {
@@ -79,10 +91,10 @@ export function ledgerRouter(store, sameOrigin) {
     if (details.currency === "INR") details.rate = "1";
     const paise = toPaise(details.amount, details.rate);
     if (paise === null) return res.status(400).json({ error: "Enter a valid amount and exchange rate." });
-    return respond(res, await store.saveEntry({ id, date, revision, setId, details: { ...details, paise } }));
+    return respond(res, await store.saveEntry({ id, date, revision, requestId, setId, details: { ...details, paise } }, actor));
   });
   router.delete("/", async (req, res) => respond(res, await store.removeEntry(
-    z.object({ id: z.string().uuid(), revision: z.number().int().positive() }).parse(req.body),
+    z.object({ id: uuid, revision: entryRevision, requestId: uuid }).parse(req.body), ledgerActor(req),
   )));
   return router;
 }
@@ -96,6 +108,7 @@ export function importRouter(store, authorize) {
 }
 
 export function apiError(error, _req, res, _next) {
+  if (error instanceof LedgerForbidden) return res.status(403).json({ error: error.message });
   if (error instanceof LedgerConflict) return res.status(409).json({ error: error.message });
   if (error instanceof z.ZodError || ["entity.parse.failed", "entity.too.large"].includes(error.type)) {
     return res.status(400).json({ error: "Check the transaction or migration details." });

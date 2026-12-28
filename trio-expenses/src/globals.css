@@ -120,9 +120,17 @@ td { border-bottom: 1px solid #e9efeb; }
 .entry-link { text-align: left; color: #175343; font-weight: 730; border: none; background: none; padding: 0; max-width: 255px; white-space: normal; }
 .entry-link:hover { text-decoration: underline; }
 .category-label { color: var(--muted); font-size: .77rem; display: flex; gap: 6px; align-items: center; margin-top: 4px; }
-.running > span { display: flex; justify-content: space-between; gap: 10px; align-items: center; font-size: .8rem; }
-.running small { color: var(--muted); font-size: .74rem; }
-.running b { font-weight: 620; }
+.audit-cell span, .audit-cell time { display: block; font-size: .8rem; color: var(--muted); }
+.audit-cell span { white-space: normal; overflow-wrap: anywhere; }
+.audit-cell time { white-space: nowrap; }
+.audit-list { list-style: none; margin: 0; padding: 0 19px 10px; }
+.audit-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.audit-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.audit-list small { display: block; margin-top: 3px; color: var(--muted); }
+.audit-list-dialog { padding: 0; margin-top: 10px; }
+.audit-details { margin: 12px 0; }
+.audit-details td { min-width: 110px; max-width: 235px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.audit-details tbody th { text-align: left; white-space: normal; }
 .empty-state { display: grid; justify-items: center; padding: 25px 15px 24px; text-align: center; }
 .empty-icon { display: grid; place-items: center; width: 47px; height: 47px; border-radius: 12px; color: #3b6e5d; background: #eaf3e9; margin-bottom: 8px; }
 .empty-state h3 { font-size: 1rem; letter-spacing: -.01em; }

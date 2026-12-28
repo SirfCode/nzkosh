@@ -70,7 +70,6 @@ export function summarize<T extends Entry>(entries: T[]) {
   const paid = zeros();
   const shares = zeros();
   const balances = zeros();
-  const history = new Map<string, Balances>();
   let total = 0;
   let expenses = 0;
   const ordered = [...entries].sort((a, b) =>
@@ -90,9 +89,8 @@ export function summarize<T extends Entry>(entries: T[]) {
         balances[person] -= entryShares[person];
       }
     }
-    history.set(entry.id, { ...balances });
   }
-  return { ordered, paid, shares, balances, history, total, expenses };
+  return { ordered, paid, shares, balances, total, expenses };
 }
 
 export function settlements(balances: Balances): Transfer[] {

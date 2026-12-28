@@ -34,7 +34,9 @@ function signIn(overrides, options = {}) {
 
 test("allows the three exact verified Gmail addresses and uses the configured token audience", async () => {
   for (const email of approved) {
-    assert.deepEqual(await signIn({ email: email.toUpperCase() }), { status: 200, email, sub: "fixture-google-user" });
+    assert.deepEqual(await signIn({ email: email.toUpperCase(), name: " Fixture Participant " }), {
+      status: 200, email, sub: "fixture-google-user", name: "Fixture Participant",
+    });
   }
 });
 
@@ -66,5 +68,6 @@ test("requires a Web client ID and exactly three distinct Gmail addresses", () =
   assert.throws(() => readGoogleSettings({}));
   assert.throws(() => readGoogleSettings({ TRIO_GOOGLE_CLIENT_ID: clientId, TRIO_ALLOWED_EMAILS: approved.slice(1).join(",") }));
   assert.throws(() => readGoogleSettings({ TRIO_GOOGLE_CLIENT_ID: clientId, TRIO_ALLOWED_EMAILS: [approved[0], approved[0], approved[1]].join(",") }));
+  assert.throws(() => readGoogleSettings({ TRIO_GOOGLE_CLIENT_ID: clientId, TRIO_ALLOWED_EMAILS: [approved[0], "owner.fixture@gmail.com", approved[1]].join(",") }));
   assert.throws(() => readGoogleSettings({ TRIO_GOOGLE_CLIENT_ID: clientId, TRIO_ALLOWED_EMAILS: [approved[0], approved[1], "memberthree@example.com"].join(",") }));
 });

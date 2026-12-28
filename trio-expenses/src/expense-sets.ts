@@ -7,7 +7,18 @@ export type SetEntry = Entry & { setId: string; combinedId?: string };
 export type Allocation = Transfer & { setId: string };
 export type CombinedPlan = { payments: Transfer[]; allocations: Allocation[] };
 export type CombinedRun = CombinedPlan & { id: string; date: string; created: number };
-export type Workspace = { sets: ExpenseSet[]; entries: SetEntry[]; runs: CombinedRun[]; revision: number };
+export type RequestDecision = "approved" | "declined" | "withdrawn";
+type RequestMetadata = {
+  id: string; targetId: string; submittedAt: number; submittedBy: string; mine: boolean;
+  decision: RequestDecision | null; decidedAt: number | null; decidedBy: string | null;
+};
+export type TransactionRequest = RequestMetadata & (
+  | { action: "create"; before: null; after: SetEntry; baseRevision: null }
+  | { action: "edit"; before: SetEntry; after: SetEntry; baseRevision: number }
+  | { action: "delete"; before: SetEntry; after: null; baseRevision: number }
+  | { action: "combined"; before: null; after: CombinedRun; baseRevision: number }
+);
+export type Workspace = { sets: ExpenseSet[]; entries: SetEntry[]; runs: CombinedRun[]; requests: TransactionRequest[]; revision: number };
 
 export function normalizeSetName(name: string) {
   return name.trim().normalize("NFKC").replace(/\s+/g, " ").toLowerCase();

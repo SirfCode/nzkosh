@@ -11,7 +11,7 @@ export function readGoogleSettings(env) {
   const clientId = env.TRIO_GOOGLE_CLIENT_ID?.trim();
   const addresses = env.TRIO_ALLOWED_EMAILS?.split(",").map(normalize) ?? [];
   if (!clientIdPattern.test(clientId ?? "") || addresses.length !== 3
-      || new Set(addresses).size !== addresses.length || !addresses.every(email => gmailPattern.test(email))) {
+      || new Set(addresses.map(email => email.replaceAll(".", ""))).size !== addresses.length || !addresses.every(email => gmailPattern.test(email))) {
     throw new Error("Trio Expenses requires a Google Web client ID and three distinct Gmail addresses.");
   }
   return { clientId, allowedEmails: new Set(addresses) };
@@ -42,7 +42,8 @@ export async function verifyGoogleSignIn({ credential, challenge, settings, veri
   if (!claims?.sub || !matchesNonce(challenge.nonce, claims.nonce)) return invalidLogin;
   const email = normalize(claims.email);
   if (claims.email_verified !== true || !gmailPattern.test(email) || !settings.allowedEmails.has(email)) return deniedLogin;
-  return { status: 200, email, sub: claims.sub };
+  const name = typeof claims.name === "string" ? claims.name.trim().slice(0, 120) : "";
+  return { status: 200, email, sub: claims.sub, ...(name && { name }) };
 }
 
 export function hasGoogleSession(session, allowedEmails, now = Date.now()) {
