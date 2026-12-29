@@ -7,7 +7,7 @@ import { LedgerConflict, LedgerForbidden } from "./store.mjs";
 const person = z.enum(people);
 const safeInt = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const date = z.string().refine(validDate);
-const setId = z.union([z.literal(JAPAN_SET.id), z.string().uuid()]);
+const setIdSchema = z.union([z.literal(JAPAN_SET.id), z.string().uuid()]);
 const fields = z.object({
   kind: z.enum(["expense", "settlement"]),
   description: z.string().trim().min(1).max(120),
@@ -27,12 +27,12 @@ const transaction = fields.extend({
   date,
   revision: entryRevision.optional(),
   requestId: uuid.optional(),
-  setId: setId.optional(),
+  setId: setIdSchema.optional(),
 }).refine(item => !item.revision || Boolean(item.requestId));
 
 const payment = z.object({ from: person, to: person, paise: safeInt.positive() })
   .refine(item => item.from !== item.to);
-const allocation = z.object({ from: person, to: person, paise: safeInt.positive(), setId })
+const allocation = z.object({ from: person, to: person, paise: safeInt.positive(), setId: setIdSchema })
   .refine(item => item.from !== item.to);
 const sourceData = z.object({
   sets: z.array(z.object({
@@ -81,14 +81,14 @@ export function ledgerRouter(store, sameOrigin) {
       return respond(res, await storeFor(req).createSet({ id, name, nameKey, participants }));
     }
     if (req.body?.action === "updateSet") {
-      const { id, name, participants } = z.object({ id: setId, name: z.string().trim().min(1).max(80), participants: setParticipants }).parse(req.body);
+      const { id, name, participants } = z.object({ id: setIdSchema, name: z.string().trim().min(1).max(80), participants: setParticipants }).parse(req.body);
       if (participants.some(id => !(actor.participants ?? people).includes(id))) return res.status(400).json({ error: "Choose available participants." });
       const nameKey = normalizeSetName(name);
       if (!nameKey || nameKey === "all sets") return res.status(400).json({ error: "Choose a different set name." });
       return respond(res, await storeFor(req).updateSet({ id, name, nameKey, participants }));
     }
     if (req.body?.action === "deleteSet") {
-      const { id } = z.object({ id: setId }).parse(req.body);
+      const { id } = z.object({ id: setIdSchema }).parse(req.body);
       return respond(res, await storeFor(req).removeSet({ id }));
     }
     if (req.body?.action === "recordCombined") {

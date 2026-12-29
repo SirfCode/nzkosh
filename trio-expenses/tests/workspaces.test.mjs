@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import express from "express";
 import { PGlite } from "@electric-sql/pglite";
-import { apiError } from "../server/api.mjs";
+import { apiError, ledgerRouter } from "../server/api.mjs";
 import { createStore, LedgerForbidden } from "../server/store.mjs";
 import { createWorkspaces } from "../server/workspaces.mjs";
 import { moveTrioTables, useTrioSchema } from "../server/trio-schema.mjs";
@@ -31,6 +31,13 @@ test("isolates workspaces, distinguishes viewers from participants, and preserve
   const formToken = "a".repeat(64);
   app.use((req, _res, next) => { req.session = { email: req.get("x-test-email"), formToken }; next(); });
   app.use("/workspaces", workspaces.router("", "1.1.2"));
+  app.use("/ledger", async (req, _res, next) => {
+    const { email } = req.session;
+    const workspace = await workspaces.get(req.query.workspace, email);
+    req.ledgerActor = { subject: email, name: email, participants: Object.keys(workspace.participants) };
+    req.ledgerStore = workspaces.scopedStore(req.query.workspace, email, req.method, req.ledgerActor);
+    next();
+  }, ledgerRouter(null, () => true));
   app.use(apiError);
   const server = app.listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
@@ -76,7 +83,21 @@ test("isolates workspaces, distinguishes viewers from participants, and preserve
         category: "Other", amount: "12", currency: "INR", rate: "1", paise: 1200, note: "" },
     };
     const owner = actor(admin);
-    assert.equal((await ledger(admin, "POST", owner).saveEntry(entry, owner)).status, 201);
+    const postLedger = body => fetch(new URL("/ledger?workspace=" + id, root), {
+      method: "POST", headers: { "x-test-email": admin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const expense = { ...entry.details, id: entry.id, date: entry.date, setId: "japan-trip" };
+    assert.equal((await postLedger(expense)).status, 400);
+    const savedSet = await postLedger({ action: "updateSet", id: "japan-trip", name: "General", participants: ["owner", brother] });
+    assert.equal(savedSet.status, 200);
+    assert.deepEqual((await savedSet.json()).participants, ["owner", brother]);
+    assert.equal((await postLedger(expense)).status, 201);
+    const emptySet = randomUUID();
+    assert.equal((await postLedger({ action: "createSet", id: emptySet, name: "Temporary", participants: [brother] })).status, 201);
+    assert.equal((await postLedger({ action: "deleteSet", id: emptySet })).status, 200);
+    assert.equal((await postLedger({ action: "deleteSet", id: "japan-trip" })).status, 409);
+    assert.equal((await ledger(admin, "GET").read()).sets.some(set => set.id === emptySet), false);
     assert.equal((await ledger(admin, "POST", owner).saveEntry(entry, owner)).status, 200);
     const read = await ledger(viewer, "GET").read(actor(viewer));
     assert.equal(read.entries.length, 1);
